@@ -1,0 +1,91 @@
+{
+  "_source": "Built from three public WoW Forever logs: world-first guild Vexillum (report GxCpwQB94D8jnatZ, Hyjal Summit), the user's own Hyjal Summit report nbWtLVMfZ9FNyxDm, and a third Hyjal report Jj43FCn9rhZcDpyd. IDs are buff/use auras observed in those logs, named by the Warcraft Logs v1 payload, and cross-checked against the Wowhead Forever consumables overview guide and forever.warcraftdb.com (patch 1.60.1).",
+  "_categories": "Forever stacks prep by category rather than Battle/Guardian slot. Potion cooldown and suitability depend on the item. Mana potion effect IDs 17531, 17530, 11903 may be shared and do not uniquely identify the item; oils have separate application spells and temporary weapon enchant IDs.",
+  "Flask": {
+    "17626": "Flask of the Titans",
+    "17627": "Flask of Distilled Wisdom",
+    "17628": "Flask of Supreme Power"
+  },
+  "Elixir": {
+    "3223": "Troll's Blood Elixir",
+    "10667": "Rage of Ages",
+    "11334": "Elixir of Greater Agility",
+    "11405": "Elixir of Greater Strength",
+    "11474": "Elixir of Shadow Power",
+    "11348": "Elixir of Greater Defense",
+    "17038": "Winterfall Firewater",
+    "17538": "Elixir of the Mongoose",
+    "17539": "Greater Arcane Elixir",
+    "27652": "Elixir of Resistance",
+    "27653": "Elixir of Dodging",
+    "1245249": "Elixir of Minor Force",
+    "1250920": "Elixir of the Phalanx",
+    "1250924": "Lesser Cleric's Elixir",
+    "1250926": "Greater Cleric's Elixir",
+    "1250928": "Elixir of Fortitude",
+    "1250931": "Elixir of Greater Fortitude",
+    "1250940": "Elixir of the Owl",
+    "1250942": "Minor Mageblood Elixir",
+    "1250944": "Lesser Mageblood Elixir",
+    "1250948": "Greater Mageblood Elixir",
+    "1250972": "Elixir of Nature Power",
+    "1250986": "Elixir of the Grizzly"
+  },
+  "Juju": {
+    "16323": "Juju Power",
+    "16325": "Juju Chill",
+    "16326": "Juju Ember",
+    "16327": "Juju Guile",
+    "16329": "Juju Might",
+    "16322": "Juju Flurry"
+  },
+  "Well Fed": {
+    "1248406": "Well Fed",
+    "1248420": "Well Fed",
+    "1248421": "Well Fed",
+    "1248422": "Well Fed",
+    "1249519": "Well Fed",
+    "1249520": "Well Fed",
+    "1249926": "Well Fed",
+    "1249927": "Well Fed",
+    "1249523": "Well Fed"
+  },
+  "Alcohol": {
+    "25722": "Rumsey Rum Dark",
+    "25804": "Rumsey Rum Black Label",
+    "22789": "Gordok Green Grog",
+    "22790": "Kreeg's Stout Beatdown"
+  },
+  "Chili": {
+    "15851": "Dragonbreath Chili"
+  },
+  "Potion": {
+    "4042": "Healing Potion",
+    "17534": "Major Healing Potion effect",
+    "17540": "Greater Stoneshield Potion",
+    "11406": "Potion of Demon Slaying",
+    "17531": "Restore Mana (Major Mana Potion / Diet McWeaksauce)",
+    "17530": "Restore Mana (Superior/Combat Mana Potion)",
+    "11903": "Restore Mana (Greater Mana Potion)",
+    "1251932": "Major Spellblasting Potion",
+    "1251937": "Greater Frenzy Potion",
+    "1251940": "Major Frenzy Potion",
+    "1252554": "Dragonfire Potion"
+  },
+  "Healthstone": {
+    "11732": "Major Healthstone"
+  },
+  "Rune": {
+    "16666": "Demonic Rune",
+    "27869": "Dark Rune"
+  },
+  "Oil": {
+    "25120": "Lesser Mana Oil",
+    "25121": "Wizard Oil",
+    "3594": "Shadow Oil"
+  },
+  "_companions": "Well Fed XP Boost (1243969) rides along with any Forever food and is not a separate category.",
+  "Well Fed XP Boost": {
+    "1243969": "Well Fed XP Boost"
+  }
+}

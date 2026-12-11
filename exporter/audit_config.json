@@ -1,0 +1,15 @@
+{
+  "minimum_gem_quality": "rare",
+  "include_players": [],
+  "exclude_players": [],
+  "role_overrides": {},
+  "show_players_without_issues": true,
+  "exclude_mother_from_gear_audit": false,
+  "mother_exempt_players": [],
+  "extra_excluded_items": {},
+  "gear_fight_id": null,
+  "shadow_fight_id": null,
+  "timeline_zone": "Black Temple",
+  "validation_zones": [],
+  "shadow_resistance_target": 244
+}

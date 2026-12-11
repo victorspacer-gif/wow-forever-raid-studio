@@ -1,0 +1,72 @@
+# WoW Forever consumables and enchants
+
+Forever is **not** TBC. Do not reuse battle/guardian elixir slots, drums or TBC enchant ids.
+
+## Category model (verified against Wowhead Forever, patch 1.60.1)
+
+| Category | Limit | Notes |
+|---|---|---|
+| Flask | 1 total | Stacks with everything, persists through death |
+| Elixirs and Juju | 1 per stat | Different stats stack; same stat keeps the highest |
+| Well Fed food | 1 total | Each food also grants the 5% `Well Fed XP Boost` (1243969), which is a rider, not a category |
+| Dragonbreath Chili | separate | Stacks with Well Fed |
+| Alcohol | 1 total | Rumsey Rum / Gordok Green Grog / Kreeg's Stout |
+| Potions | Reusable subject to item cooldown | Verify the use spell's actual cooldown per potion; do not import a TBC-wide 2-minute rule |
+
+Consequence: "Elixir or Flask" and "Battle/Guardian Elixir" columns are meaningless here. Score a
+player on Flask + any Elixir + Well Fed; report Juju, Alcohol, Chili and potions without scoring them.
+
+## Catalog provenance
+
+`scripts/data/forever_catalog.json` holds category -> {spell id: name}. It was built from real
+Forever raid logs and cross-checked against the Wowhead Forever consumables guide:
+
+- World-first guild log: `forever.warcraftlogs.com/reports/GxCpwQB94D8jnatZ` (Vexillum, Hyjal Summit)
+- A local guild log, plus the Wowhead guide `consumables-elixirs-stacking-overview-guide`
+
+To extend it, mine more logs rather than guessing ids (see below), then add the id under its category.
+`scripts/forever_data.py` loads the JSON and exposes `PREP`, `POTION`, `HEALTHSTONE`, `RUNE`, `CORE_COLUMNS`, `enchant_slots()`. Healthstones and runes are **not** potion casts; the first version of the catalog erroneously placed Major Healthstone (11732) among potions. Boss-pull preparation is duration-weighted; a missing pull aura and no observed buff events produce a blank rather than an observed zero. The RPB General sheet mirrors the CLA preparation numbers. Count observed cast IDs and state that the catalog is incomplete, not that unlisted items were never used.
+
+## Mining a Forever log for consumable ids
+
+The v1 key is rejected on `forever.warcraftlogs.com` (HTTP 401). Fetch through `fresh.warcraftlogs.com`
+and ask only for combatantinfo, which carries aura ids *and* names:
+
+```
+GET https://fresh.warcraftlogs.com/v1/report/events/<CODE>
+    ?api_key=...&start=0&end=<end_ms>&limit=10000&filter=type = "combatantinfo"
+```
+
+`end_ms` must span the report or the endpoint returns zero events. Aggregate `auras[].ability` per
+player to get pre-pull consumables. For **on-use** items, additionally page casts and resource events in per-fight windows; check `type == cast` rather than counting `begincast`, and deduplicate by source/spell/timestamp when a resource event echoes a cast. Compare at least the requested raid and one independent public raid before treating a zero as absence. Beware: most unnamed auras in the 1223xxx/1240xxx/400xxx/415xxx ranges are **class talents**, not consumables. Confirm doubtful ids against the Forever item-use tooltip, not a crafting spell with a similar name.
+
+Example identity trap: the [Major Mana Potion item](https://forever.warcraftdb.com/data/item/13444) uses [spell 17531 `Restore Mana`](https://forever.warcraftdb.com/data/spell/17531), while 17580 creates the item. The *use spell is shared* with another potion item, so a 17531 event alone supports `Restore Mana potion use`, not proof of which item was consumed. The item-use spell page lists a **1-minute** cooldown; do not repeat a blanket 2-minute potion cooldown from another branch. Likewise, `Major Healing Potion` 1244436 is a creation spell, not evidence of consuming one. Add an ID to the use catalog only after its event shape and item-use relationship are checked in actual Forever logs.
+
+## Verified use events and coloring
+
+Live WCL v1 event checks on three Hyjal Summit reports (gameVersion 7):
+
+| Public report | 17531 casts / gains | 17530 casts | 11903 casts | 17534 casts | 17540 casts | Oil application casts |
+|---|---:|---:|---:|---:|---:|---:|
+| [nbWtLVMfZ9FNyxDm](https://forever.warcraftlogs.com/reports/nbWtLVMfZ9FNyxDm) | 106 / 106 | 17 | 21 | 12 | 11 | 0 |
+| [GxCpwQB94D8jnatZ](https://forever.warcraftlogs.com/reports/GxCpwQB94D8jnatZ) | 541 / 541 | 0 | 0 | 4 | 43 | 3 |
+| [Jj43FCn9rhZcDpyd](https://forever.warcraftlogs.com/reports/Jj43FCn9rhZcDpyd) | 268 / 268 | 15 | 0 | 48 | 6 | 4 |
+
+`17534` is the major healing effect, not the First Aid craft. `17540` Greater Stoneshield is a **potion** (not core Elixir uptime). Item names for shared effect IDs are alternatives, not unique identifications. Oil application casts `25120` / `25121` / `3594` are detected, but do not interpret missing casts as an unprepared weapon; CLA displays positive `temporaryEnchant` snapshot evidence separately. Do not infer Sage’s Tea or other uncatalogued IDs from a name alone.
+
+`forever_uses.py` feeds both workbooks: completed casts, exact timestamp deduplication per player/effect, and allowlisted immediate self-effects as fallback (±1 second match). Boss-pull counts are distinct from whole-report RPB counts. CLA per-pull count averages use equal weight per participated pull, while aura prep stays duration-weighted. Use pale blue for recovery/utility potions, purple for offensive potions, green for separate rune/healthstone uses, teal for weapon effects; these are identity colors. Apply compliance thresholds only to measured core uptime.
+
+## Enchants
+
+Flag *missing* enchants on supported slots; a recorded effect is not automatically best for the player's spec. TBC enchant IDs and “correct enchant” verdicts do not carry over, nor do TBC gem, engineering-gear, legacy-item or Mother-resistance verdicts.
+
+**Correction:** Neck enchants really exist in Forever. The report has 552/560 enchanted neck snapshots; [Healing Power](https://forever.warcraftdb.com/data/enchantment/8219) and [Agility +5](https://forever.warcraftdb.com/data/enchantment/904) explicitly list necklace spells. Audited slots: head 0, **neck 1**, chest 4, legs 6, feet 7, bracers 8, hands 9, cloak 14, weapon 15, and **occupied off-hand 16** (shield, held off-hand, and weapon can all be enchanted; 248/277 observed off-hands have one). Shoulders, waist, rings, trinkets, and ranged are not universal requirements; ranged includes wands/idols that cannot take scopes.
+
+`scripts/data/forever_enchants.json` maps all 63 permanent enchant IDs observed in report `nbWtLVMfZ9FNyxDm` to [Forever Warcraft DB](https://forever.warcraftdb.com/list/enchantments) effect labels. CLA `enchant effects` shows slot, item, enchant ID, effect, and per-ID source URL at the selected gear fight; it does **not** claim which effect is best. ID 904 applies to neck, boots and bracers, so ID alone cannot identify the recipe. ID 2543's DB label is `Attack Speed +1%`, while the [Forever Arcanum tooltip](https://www.wowhead.com/forever/spell=22840/arcanum-of-rapidity) says `1% haste` — do not silently equate stats.
+
+## Raid context
+
+Hyjal Summit is a 20-player, 13-boss raid (patch 1.60.1, opened 9 Dec 2026). Boss encounter ids seen
+in logs: 3339 Time-Lost Battalion, 3344 Ancient of Decay, 3345 Gharalis the Abyssal,
+3346 Kathris the Haunted, 251084 Onyxia. TBC Hyjal encounter ids (618-622) and zone 534 do not apply;
+Forever logs report zone id 3002 with fight `gameZone` 2981.

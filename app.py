@@ -1,0 +1,388 @@
+"""Auto_tool-inspired native desktop interface for local CLA/RPB exports."""
+import logging
+import os
+from pathlib import Path
+import queue
+import re
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+HERE = Path(__file__).resolve().parent
+if (HERE/'exporter').is_dir():
+    sys.path.insert(0,str(HERE/'exporter'))
+from service import generate, inspect_pair, make_request
+
+BG,PANEL,FG,MUTED = '#1a1a1a','#252525','#e8e8e8','#a5a5a5'
+BLUE,TEAL,GREEN,ORANGE,RED,PURPLE = '#0a84ff','#5ac8fa','#30d158','#ff9f0a','#ff6861','#bf5af2'
+BORDER,FIELD,INK = '#3b3b3b','#141414','#141414'
+UI_FONT = 'Segoe UI' if sys.platform=='win32' else 'Helvetica' if sys.platform=='darwin' else 'DejaVu Sans'
+MONO_FONT = 'Consolas' if sys.platform=='win32' else 'Menlo' if sys.platform=='darwin' else 'DejaVu Sans Mono'
+BODY,BOLD,SMALL,MONO,TITLE = (UI_FONT,10),(UI_FONT,10,'bold'),(UI_FONT,9),(MONO_FONT,10),(UI_FONT,17,'bold')
+
+
+def app_home():
+    if sys.platform=='win32':
+        return Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData'/'Local')/'WoW Forever Raid Studio'
+    if sys.platform=='darwin':
+        return Path.home()/'Library'/'Application Support'/'WoW Forever Raid Studio'
+    return Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local'/'share')/'wow-forever-raid-studio'
+
+
+def safe_message(text,key):
+    value=str(text)
+    if key:
+        value=value.replace(key,'[redacted]')
+    return re.sub(r'(?i)(api_key=)[^&\s]+',r'\1[redacted]',value)
+
+
+class RaidStudio:
+    def __init__(self,root):
+        self.root=root
+        self.busy=False
+        self.events=queue.Queue()
+        self.matches=[]
+        self.results=()
+        self.key=tk.StringVar(root)
+        self.offline=tk.BooleanVar(root)
+        self.refresh=tk.BooleanVar(root)
+        self.cache=tk.StringVar(root,value=str(app_home()/'cache'))
+        self.output=tk.StringVar(root,value=str(app_home()/'outputs'))
+        self.single=tk.StringVar(root)
+        self.first_merge=tk.StringVar(root)
+        self.second_merge=tk.StringVar(root)
+        self.common_bosses_only=tk.BooleanVar(root,value=False)
+        self.status=tk.StringVar(root,value='Ready')
+        self.match_detail=tk.StringVar(root,value='Load two reports to see the raid zones they share.')
+        self._build()
+        for field in (self.first_merge,self.second_merge,self.cache,self.offline,self.refresh):
+            field.trace_add('write',self._clear_match)
+        root.after(75,self._poll)
+        root.protocol('WM_DELETE_WINDOW',self._close)
+
+    def _label(self,parent,text='',*,bg=PANEL,color=FG,font=BODY,**kwargs):
+        return tk.Label(parent,text=text,bg=bg,fg=color,font=font,anchor='w',**kwargs)
+
+    def _button(self,parent,text,command,color=BLUE):
+        return tk.Button(parent,text=text,command=command,bg=color,fg=INK,activebackground=color,
+                         activeforeground=INK,disabledforeground='#737373',font=BOLD,bd=0,padx=13,pady=7,
+                         highlightthickness=1,highlightbackground=PANEL,highlightcolor=TEAL,cursor='hand2')
+
+    def _card(self,parent,title,note=None):
+        card=tk.Frame(parent,bg=PANEL,highlightthickness=1,highlightbackground=BORDER)
+        card.pack(fill='x',pady=(0,9),ipadx=6,ipady=5)
+        self._label(card,title,font=BOLD,color=TEAL).pack(fill='x',padx=12,pady=(5,3))
+        if note:
+            self._label(card,note,color=MUTED,font=SMALL,wraplength=900,justify='left').pack(fill='x',padx=12,pady=(0,6))
+        return card
+
+    def _field(self,parent,label,var,*,secret=False,browse=False):
+        row=tk.Frame(parent,bg=PANEL)
+        row.pack(fill='x',padx=12,pady=(1,5))
+        self._label(row,label,font=BOLD,width=23).pack(side='left',padx=(0,6))
+        entry=tk.Entry(row,textvariable=var,show='•' if secret else '',bg=FIELD,fg=FG,insertbackground=FG,
+                       selectbackground=BLUE,selectforeground=INK,font=MONO,bd=0,relief='flat',
+                       highlightthickness=1,highlightbackground=BORDER,highlightcolor=TEAL)
+        entry.pack(side='left',fill='x',expand=True,ipady=6)
+        if browse:
+            self._button(row,'Browse…',lambda:self._choose(var),TEAL).pack(side='left',padx=(7,0))
+        if secret:
+            self.reveal=self._button(row,'Show',self._toggle_key,TEAL)
+            self.reveal.pack(side='left',padx=(7,0))
+        return entry
+
+    def _build(self):
+        r=self.root
+        r.title('WoW Forever · Raid Studio')
+        r.configure(bg=BG)
+        r.geometry('1040x790')
+        r.minsize(850,710)
+        style=ttk.Style(r)
+        style.theme_use('clam')
+        style.configure('TNotebook',background=BG,borderwidth=0)
+        style.configure('TNotebook.Tab',background=PANEL,foreground=MUTED,font=BOLD,padding=(16,8))
+        style.map('TNotebook.Tab',background=[('selected','#303030')],foreground=[('selected',TEAL)])
+        style.configure('Treeview',background=FIELD,fieldbackground=FIELD,foreground=FG,rowheight=29,borderwidth=0,font=BODY)
+        style.configure('Treeview.Heading',background=PANEL,foreground=FG,font=SMALL)
+        style.map('Treeview',background=[('selected',BLUE)],foreground=[('selected',INK)])
+        style.configure('TProgressbar',background=TEAL,troughcolor=PANEL,borderwidth=0)
+        head=tk.Frame(r,bg=PANEL,padx=18,pady=12)
+        head.pack(fill='x')
+        self._label(head,'WOW FOREVER  /  RAID STUDIO',font=TITLE).pack(side='left')
+        self._label(head,'CLA + RPB  ·  LOCAL EXPORT',color=TEAL,font=BOLD).pack(side='right')
+        statusbar=tk.Frame(r,bg=BG)
+        statusbar.pack(fill='x',padx=16,pady=(8,5))
+        self.status_label=self._label(statusbar,bg=BG,color=TEAL,font=BOLD,textvariable=self.status,wraplength=720,justify='left')
+        self.status_label.pack(side='left',fill='x',expand=True)
+        self.bar=ttk.Progressbar(statusbar,mode='indeterminate',length=135)
+        self.bar.pack(side='right',padx=(12,0))
+        outer=tk.Frame(r,bg=BG)
+        outer.pack(fill='both',expand=True,padx=16,pady=(0,10))
+        connection=self._card(outer,'WARCRAFT LOGS ACCESS')
+        self.key_entry=self._field(connection,'v1 API key',self.key,secret=True)
+        modes=tk.Frame(connection,bg=PANEL)
+        modes.pack(fill='x',padx=12,pady=(1,2))
+        for label,var,other in (('Offline / cache only',self.offline,self.refresh),('Force refresh',self.refresh,self.offline)):
+            check=tk.Checkbutton(modes,text=label,variable=var,bg=PANEL,fg=FG,activebackground=PANEL,
+                                 activeforeground=FG,selectcolor=FIELD,font=SMALL,
+                                 command=lambda v=var,o=other:o.set(False) if v.get() else None)
+            check.pack(side='left',padx=(0,14))
+        self._label(modes,'Key is session-only; not saved to disk.',color=MUTED,font=SMALL).pack(side='right')
+        self.tabs=ttk.Notebook(outer)
+        self.tabs.pack(fill='both',expand=True)
+        self.single_tab,self.merge_tab,self.folders_tab,self.log_tab=[tk.Frame(self.tabs,bg=BG) for _ in range(4)]
+        for view,title in zip((self.single_tab,self.merge_tab,self.folders_tab,self.log_tab),
+                              ('Single report','Merge two teams','Folders','Activity log')):
+            self.tabs.add(view,text=title)
+        self._single_view()
+        self._merge_view()
+        f=self._card(self.folders_tab,'LOCAL FILES','These locations can be changed for this session. Only completed report JSON caches and Excel files are saved there.')
+        self._field(f,'Cache folder',self.cache,browse=True)
+        self._field(f,'Output folder',self.output,browse=True)
+        self._button(f,'Open output folder',lambda:self._open(Path(self.output.get()).expanduser()),TEAL).pack(anchor='e',padx=12,pady=5)
+        self.log=tk.Text(self.log_tab,bg=FIELD,fg=FG,font=MONO,wrap='word',state='disabled',bd=0,padx=12,pady=10)
+        scroll=ttk.Scrollbar(self.log_tab,orient='vertical',command=self.log.yview)
+        self.log.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right',fill='y',pady=8)
+        self.log.pack(fill='both',expand=True,pady=8)
+        self._log('Ready. Paste a Warcraft Logs report link or its 16-character ID.')
+        out=tk.Frame(r,bg=PANEL,padx=16,pady=8)
+        out.pack(fill='x',side='bottom')
+        self.result_text=self._label(out,'WORKBOOKS  ·  No files generated',font=SMALL,color=MUTED)
+        self.result_text.pack(side='left',fill='x',expand=True)
+        self.open_folder=self._button(out,'Folder',lambda:self._open(self.results[0].parent),TEAL)
+        self.open_cla=self._button(out,'Open CLA',lambda:self._open(self.results[1]),GREEN)
+        self.open_rpb=self._button(out,'Open RPB',lambda:self._open(self.results[0]),BLUE)
+        for b in (self.open_folder,self.open_rpb,self.open_cla):
+            b.configure(state='disabled')
+            b.pack(side='right',padx=(6,0))
+        self.single_entry.focus_set()
+
+    def _single_view(self):
+        self.single_tab.configure(padx=2,pady=9)
+        card=self._card(self.single_tab,'REPORT INPUT','Paste a full Warcraft Logs link or a 16-character ID. Bare IDs use WoW Forever; use a full URL for another supported branch.')
+        self.single_entry=self._field(card,'Report URL / ID',self.single)
+        self.single_entry.bind('<Return>',lambda _:self._run_single())
+        self.single_button=self._button(card,'Generate CLA + RPB',self._run_single,GREEN)
+        self.single_button.pack(anchor='e',padx=12,pady=5)
+        help_card=self._card(self.single_tab,'GENERATES TWO EXCEL WORKBOOKS',
+                    'CLA: raid validation, gear, enchants, prep and timeline.  RPB: role totals, observed casts and consumable use. Both include the full single report, even if a pasted URL has fight filters.')
+        self._label(help_card,'Use Merge two teams to combine only a raid zone shared by two Forever reports.',color=MUTED,font=SMALL).pack(fill='x',padx=12,pady=(0,7))
+
+    def _merge_view(self):
+        self.merge_tab.configure(padx=2,pady=8)
+        card=self._card(self.merge_tab,'MERGE INPUTS','Choose the report for each independent raid team. Input order is kept as Team A, then Team B.')
+        self._field(card,'Team A report',self.first_merge)
+        self._field(card,'Team B report',self.second_merge)
+        buttons=tk.Frame(card,bg=PANEL)
+        buttons.pack(fill='x',padx=12,pady=(2,4))
+        self.match_button=self._button(buttons,'Match raids',self._run_match,BLUE)
+        self.merge_button=self._button(buttons,'Generate combined CLA + RPB',self._run_merge,GREEN)
+        self.match_button.pack(side='left')
+        self.merge_button.pack(side='right')
+        self.merge_button.configure(state='disabled')
+        self.common_bosses_button=tk.Checkbutton(
+            buttons,text='Shared bosses only',variable=self.common_bosses_only,command=self._select,
+            bg=PANEL,fg=FG,activebackground=PANEL,activeforeground=FG,selectcolor=FIELD,
+            highlightthickness=0,font=SMALL)
+        self.common_bosses_button.pack(side='left',padx=(12,0))
+        grid=tk.Frame(self.merge_tab,bg=PANEL,highlightthickness=1,highlightbackground=BORDER)
+        grid.pack(fill='both',expand=True)
+        self._label(grid,'SHARED RAID ZONES',font=BOLD,color=TEAL).pack(fill='x',padx=12,pady=(5,3))
+        cols={'zone':('Matching raid / zone names',325),'id':('Fight-zone ID',109),'a':('A boss pulls',91),
+              'b':('B boss pulls',91),'enc':('Shared bosses',125)}
+        table_wrap=tk.Frame(grid,bg=PANEL)
+        table_wrap.pack(fill='both',expand=True,padx=12,pady=(0,3))
+        self.table=ttk.Treeview(table_wrap,show='headings',columns=tuple(cols),height=3,selectmode='browse')
+        for key,(title,width) in cols.items():
+            self.table.heading(key,text=title)
+            self.table.column(key,width=width,anchor='w' if key=='zone' else 'center',stretch=key=='zone')
+        scrollbar=ttk.Scrollbar(table_wrap,orient='vertical',command=self.table.yview)
+        self.table.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side='right',fill='y')
+        self.table.pack(side='left',fill='both',expand=True)
+        self.table.bind('<<TreeviewSelect>>',self._select)
+        self._label(grid,textvariable=self.match_detail,font=SMALL,color=MUTED,wraplength=880,justify='left').pack(fill='x',padx=12,pady=(1,6))
+
+    def _toggle_key(self):
+        masked=bool(self.key_entry.cget('show'))
+        self.key_entry.configure(show='' if masked else '•')
+        self.reveal.configure(text='Hide' if masked else 'Show')
+
+    def _choose(self,var):
+        folder=filedialog.askdirectory(parent=self.root,initialdir=var.get() if Path(var.get()).is_dir() else str(Path.home()))
+        if folder:
+            var.set(folder)
+
+    def _open(self,path):
+        try:
+            if not path.exists():
+                raise OSError('The selected file or folder does not exist yet.')
+            if sys.platform=='win32':
+                os.startfile(str(path))
+            else:
+                subprocess.Popen(['open' if sys.platform=='darwin' else 'xdg-open',str(path)])
+        except OSError as exc:
+            self._state(str(exc),RED)
+
+    def _log(self,text):
+        self.log.configure(state='normal')
+        self.log.insert('end',text+'\n')
+        if int(self.log.index('end-1c').split('.')[0])>450:
+            self.log.delete('1.0','101.0')
+        self.log.see('end')
+        self.log.configure(state='disabled')
+
+    def _state(self,text,color=TEAL):
+        self.status.set(text)
+        self.status_label.configure(fg=color)
+        self._log(text)
+
+    def _clear_match(self,*_):
+        self.matches=[]
+        for iid in self.table.get_children():
+            self.table.delete(iid)
+        self.match_detail.set('Load two reports to see the raid zones they share.')
+        self._select()
+
+    def _select(self,_=None):
+        pick=self.table.selection()
+        selected=next((m for m in self.matches if pick and str(m.id)==pick[0]),None)
+        reduced=self.common_bosses_only.get()
+        scope_valid=selected and (not reduced or selected.common_encounters)
+        self.merge_button.configure(state='normal' if not self.busy and scope_valid else 'disabled')
+        if selected and reduced:
+            count=len(selected.common_encounters)
+            self.match_detail.set(f'Reduced scope: {count} shared boss encounter(s). Keeps all their pulls; excludes trash and other bosses.' if count else
+                                  'No shared boss encounters. Uncheck Shared bosses only to export the full selected zone.')
+        elif selected:
+            self.match_detail.set(f'Full selected zone: A {selected.fights[0]} fights + B {selected.fights[1]} fights, including trash and bosses only one team pulled. Matching uses fight-zone IDs.')
+
+    def _request(self,merge):
+        if merge and not self.second_merge.get().strip():
+            raise ValueError('Enter the report IDs for both teams.')
+        if not (self.cache.get().strip() and self.output.get().strip()):
+            raise ValueError('Set both folders under the Folders tab.')
+        return make_request(self.first_merge.get() if merge else self.single.get(),
+                            self.second_merge.get() if merge else '',self.key.get(),self.offline.get(),
+                            self.refresh.get(),self.cache.get(),self.output.get())
+
+    def _run_single(self):
+        self._launch('export',False)
+
+    def _run_match(self):
+        if not self.busy:
+            self._clear_match()
+            self._launch('match',True)
+
+    def _run_merge(self):
+        pick=self.table.selection()
+        if pick:
+            self._launch('export',True,int(pick[0]))
+
+    @staticmethod
+    def _signature(request):
+        return tuple(request.sources),request.offline,request.refresh,request.cache
+
+    def _launch(self,kind,merge,zone=None):
+        if self.busy:
+            return
+        try:
+            request=self._request(merge)
+        except ValueError as exc:
+            self._state(safe_message(exc,self.key.get().strip()),RED)
+            return
+        self.busy=True
+        self.bar.start(12)
+        for button in (self.single_button,self.match_button,self.merge_button):
+            button.configure(state='disabled')
+        self._state('Finding shared raid zones…' if kind=='match' else 'Preparing export…',ORANGE)
+        key=request.key
+        signature=self._signature(request)
+        reduced=merge and self.common_bosses_only.get()
+        events=self.events
+        def progress(text):
+            events.put(('progress',safe_message(text,key)))
+        class ApiProgress(logging.Handler):
+            def emit(self,record):
+                if record.thread==worker_id:
+                    progress(record.getMessage())
+        def worker():
+            nonlocal worker_id
+            worker_id=threading.get_ident()
+            logger=logging.getLogger()
+            previous=logger.level
+            logger.setLevel(logging.INFO)
+            handler=ApiProgress()
+            logger.addHandler(handler)
+            try:
+                value=inspect_pair(request,progress) if kind=='match' else generate(
+                    request,zone,progress,common_bosses_only=reduced)
+                events.put((kind,(value,signature)))
+            except Exception as exc:
+                events.put(('error',safe_message(exc,key)))
+            finally:
+                logger.removeHandler(handler)
+                logger.setLevel(previous)
+        worker_id=None
+        threading.Thread(target=worker,daemon=True,name='raid-report-job').start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind,data=self.events.get_nowait()
+                if kind=='progress':
+                    self._state(data,ORANGE)
+                    continue
+                self.busy=False
+                self.bar.stop()
+                self.bar.configure(value=0)
+                for b in (self.single_button,self.match_button):
+                    b.configure(state='normal')
+                if kind=='error':
+                    self._state(data,RED)
+                elif kind=='match':
+                    self._display_matches(*data)
+                elif kind=='export':
+                    self.results=data[0]
+                    for b in (self.open_folder,self.open_rpb,self.open_cla):
+                        b.configure(state='normal')
+                    self.result_text.configure(text='WORKBOOKS  ·  CLA and RPB ready',fg=GREEN)
+                    self._state('Success — both Excel workbooks were written.',GREEN)
+                    for p in self.results:
+                        self._log(str(p))
+                self._select()
+        except queue.Empty:
+            pass
+        self.root.after(75,self._poll)
+
+    def _display_matches(self,value,signature):
+        try:
+            current=self._signature(self._request(True))
+        except ValueError:
+            current=()
+        if current!=signature:
+            self._state('Report fields changed while matching. Click Match raids again.',ORANGE)
+            return
+        self.matches,descriptors=value
+        for m in self.matches:
+            self.table.insert('','end',iid=str(m.id),values=(' / '.join(m.names),m.id,*m.pulls,len(m.common_encounters)))
+        self.table.selection_set(str(self.matches[0].id))
+        self._select()
+        self._state(f'{len(self.matches)} shared raid zone(s). Select a row, then generate the combined workbooks.',GREEN)
+
+    def _close(self):
+        if not self.busy or messagebox.askyesno('Exit Raid Studio','An export is running. Exit and stop it?',parent=self.root):
+            self.root.destroy()
+
+
+def main():
+    root=tk.Tk()
+    RaidStudio(root)
+    root.mainloop()
+
+
+if __name__=='__main__':
+    main()
