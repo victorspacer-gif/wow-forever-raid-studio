@@ -56,6 +56,19 @@ Live WCL v1 event checks on three Hyjal Summit reports (gameVersion 7):
 
 `forever_uses.py` feeds both workbooks: completed casts, exact timestamp deduplication per player/effect, and allowlisted immediate self-effects as fallback (±1 second match). Boss-pull counts are distinct from whole-report RPB counts. CLA per-pull count averages use equal weight per participated pull, while aura prep stays duration-weighted. Use pale blue for recovery/utility potions, purple for offensive potions, green for separate rune/healthstone uses, teal for weapon effects; these are identity colors. Apply compliance thresholds only to measured core uptime.
 
+## Mana-potion tier evidence
+
+The **Mana potions** tab recognizes these instant effects. The numbers below are the base tooltip ranges, not a classifier. Waste and effects such as alchemy bonuses can make logged restores differ from the tooltip; even a restore in range does not prove a tier or item.
+
+| Branch | Use effect | Tier | Base mana |
+|---|---|---|---:|
+| Forever / TBC | [11903](https://forever.warcraftdb.com/data/spell/11903) | Greater | 700–900 |
+| Forever / TBC | [17530](https://forever.warcraftdb.com/data/spell/17530) | Superior (includes Combat) | 900–1,500 |
+| Forever / TBC | [17531](https://forever.warcraftdb.com/data/spell/17531) | Major (shared; [TBC variants](https://tbc.warcraftdb.com/data/spell/17531)) | 1,350–2,250 |
+| TBC | [28499](https://tbc.warcraftdb.com/data/spell/28499) | Super (shared with injector and other items) | 1,800–3,000 |
+
+Unlisted effects and periodic restores are not inferred to be potion uses. In Forever report `nbWtLVMfZ9FNyxDm`, fight 7, actor 14's Major-tier use appears once at +63.446 s: 1,823 logged change, 0 waste, and an observed pool of 2,739/5,665. The 1,277/5,665 sample from an earlier cast is not the immediate pre-potion pool. In TBC report `RLtWn1aHKkTw4Jyp`, fight 71, a `28499` cast and gain appear at +14.901 s with 2,693 logged change and 432 waste. The full-report v1 importer retains the same cast snapshots and summary gain fields without requesting the unusable v1 `events/resources` endpoint.
+
 ## Enchants
 
 Flag *missing* enchants on supported slots; a recorded effect is not automatically best for the player's spec. TBC enchant IDs and “correct enchant” verdicts do not carry over, nor do TBC gem, engineering-gear, legacy-item or Mother-resistance verdicts.

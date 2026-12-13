@@ -12,6 +12,7 @@ from game_profiles import TBC, drops_row, is_forever, is_tbc
 from forever_colors import CORE_GRADE_TEXT, CORE_THRESHOLDS, EVENT_COLORS, PREP_COLORS, ROLE_COLORS, cast_color, potion_color
 from forever_data import CORE_COLUMNS as FOREVER_CORE, HEALTHSTONE as FOREVER_STONES, NAMES as FOREVER_NAMES, OIL as FOREVER_OILS, POTION as FOREVER_POTIONS, PREP as FOREVER_PREP, RUNE as FOREVER_RUNES, prep_uptime
 from forever_uses import USE_GROUPS, usage_counts
+from mana_workbook import add_mana_sheets
 from report_data import ability_id, actor_id, amount, event_type, merged_duration, union_windows
 from rpb_legacy_layout import legacy_matrix
 from tbc_data import ABSORB_NAMES, AOE_ALIASES, CLASSES, LEGACY, PWS, ROLES
@@ -437,7 +438,7 @@ def general_forever(sheet, report, metrics):
         for who in report.players))
     put(sheet, sheet.max_row + 2, 1, "Fills identify item families, not grades. Core prep is graded; unknown is gray. "
         "Consumable uses deduplicate casts and eligible instant effects. Shared effect IDs cannot identify the exact item. "
-        "Engineering uses count logged casts only; hits count hostile damage events, including Oil ticks.")
+        "See Mana potions for tiers and logged gains. Engineering uses count logged casts only; hits include Oil ticks.")
     legacy_matrix(sheet, sections={2, event_start, absorbs, engineering, interrupts}, detail_rows={detail})
 
 
@@ -939,4 +940,5 @@ def build_rpb(report):
         players = [who for who in report.players if report.roles[who] == role]
         role_summary(workbook.create_sheet(role), report, players, metrics, role)
         cast_sheet(workbook.create_sheet(role + " - casts"), report, players, metrics, role, stacks)
+    add_mana_sheets(workbook, report)
     return workbook

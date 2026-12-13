@@ -18,6 +18,7 @@ EVENT_FIELDS = {
     "overheal", "extraAttacks", "unmitigatedAmount", "extraAbilityGameID", "interruptAbilityGameID",
     "reflected", "isCritical", "isCrushingBlow", "resourceChange", "gear", "auras", "specID", "extraAbility", "tick",
 }
+MANA_EVENT_FIELDS = {"resourceActor", "classResources", "resourceChangeType", "waste"}
 
 
 class LegacyWCLClient:
@@ -74,10 +75,14 @@ class LegacyWCLClient:
         for alias, table in (("damageActivity", "damage-done"), ("healingActivity", "healing")):
             summary[alias] = self.get(api_host, f"tables/{table}", ref.code, start=0, end=end)
         metadata, friendly = normalize_index(index, summary, ref.code)
+        if metadata["masterData"]["gameVersion"] is None:
+            metadata["masterData"]["gameVersion"] = report.get("gameVersion")
         abilities = {}
         streams = {name: [] for name in EVENT_STREAMS}
         start = 0
         while True:
+            # This full-report stream contains the cast snapshots and summary
+            # gains as well as the other data needed for the workbook.
             page = self.get(api_host, "events", ref.code, start=start, end=end, limit=10000)
             events = page.get("events")
             if not isinstance(events, list):
@@ -151,10 +156,14 @@ def add_event(event, friendly, abilities, streams):
         kinds.append("extras")
     elif kind == "death":
         kinds.append("deaths" if target_friendly else "enemy_deaths")
-    elif source_friendly and kind in {"heal", "interrupt", "resourcechange"}:
-        kinds.append({"heal": "healing", "interrupt": "interrupts", "resourcechange": "resources"}[kind])
+    elif kind == "resourcechange" and (target_friendly or source_friendly):
+        kinds.append("resources")
+    elif source_friendly and kind in {"heal", "interrupt"}:
+        kinds.append({"heal": "healing", "interrupt": "interrupts"}[kind])
     if kinds:
         item = {key: value for key, value in event.items() if key in EVENT_FIELDS}
+        if kind in {"cast", "resourcechange"}:
+            item.update({key: event[key] for key in MANA_EVENT_FIELDS if key in event})
         item.update(sourceID=source, targetID=target, sourceIsFriendly=source_friendly, targetIsFriendly=target_friendly)
         for prefix, ability in (("", event.get("ability")), ("extra", event.get("extraAbility"))):
             if ability and ability.get("guid"):

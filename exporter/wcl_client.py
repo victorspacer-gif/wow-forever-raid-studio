@@ -49,10 +49,11 @@ query ReportSummary($code: String!, $end: Float!) {
 """
 EVENTS_QUERY = """
 query ReportEvents($code: String!, $start: Float!, $end: Float!, $type: EventDataType!,
-                   $hostility: HostilityType, $filter: String) {
+                   $hostility: HostilityType, $filter: String, $includeResources: Boolean!) {
   reportData { report(code: $code) {
     events(startTime: $start, endTime: $end, dataType: $type, hostilityType: $hostility,
-           filterExpression: $filter, limit: 10000, useAbilityIDs: true, useActorIDs: true) {
+           filterExpression: $filter, limit: 10000, useAbilityIDs: true, useActorIDs: true,
+           includeResources: $includeResources) {
       data nextPageTimestamp
     }
   } }
@@ -181,6 +182,7 @@ class WCLClient:
             page = self.query(host, EVENTS_QUERY, {
                 "code": code, "start": start, "end": end, "type": kind,
                 "hostility": hostility, "filter": expression,
+                "includeResources": kind in {"Casts", "Resources"},
             }).get("events")
             if not isinstance(page, dict) or not isinstance(page.get("data"), list):
                 raise WCLError(f"Warcraft Logs returned an invalid {kind} event page.")

@@ -19,6 +19,7 @@ from forever_data import (
     enchant_slots as forever_enchant_slots, prep_uptime,
 )
 from forever_uses import USE_GROUPS, usage_counts, weapon_snapshot
+from mana_workbook import add_mana_sheets
 from report_data import ability_id, actor_id, aura_ids, event_type, gear_slots
 from tbc_colors import color_player_column
 from tbc_data import (
@@ -405,7 +406,7 @@ def prepare_consumables_forever(sheet, report):
     if report.players:
         numeric_bands(sheet, f"C6:C{last}", tuple(zip(PREP_THRESHOLDS, PREP_FILLS)), operator=">")
     put(sheet, 3, 10, "Column fill = consumable type; core prep color/text = measured uptime. "
-                      "Optional categories and potion counts are not graded.")
+                      "See Mana potions for tier evidence; potion counts are not graded.")
     jump(sheet, "E3", f"B{header}", "Per-fight consumable detail ↓")
     jump(sheet, f"E{header - 1}", "B5", "Back to summary ↑")
     widths = {1: 2.5, 2: 22, 3: 28, 4: 12, 5: 12, 6: 12, 7: 14, 8: 12, 9: 12,
@@ -992,5 +993,6 @@ def build_cla(report, config, comparison=None):
         color_player_column(sheets[name], col, first, last, players)
     for name in ("Instructions", "trans", "shadow resistance config"):
         sheets[name].sheet_state = "hidden"
+    add_mana_sheets(workbook, report)
     workbook.active = sheets["gear issues"]
     return workbook

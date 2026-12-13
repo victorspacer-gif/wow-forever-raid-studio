@@ -24,13 +24,13 @@ TBC_GAME_VERSIONS = {3}
 
 def resolve_profile(host, game_version):
     """Pick the audit profile for a report from its host and game version."""
-    if host in FOREVER_HOSTS:
-        return FOREVER
-    if game_version is None:
-        return TBC if host in {"classic.warcraftlogs.com", "fresh.warcraftlogs.com",
-                               "tbc.warcraftlogs.com"} else OTHER
     if game_version == 7:
         return FOREVER
+    if game_version is None:
+        if host in FOREVER_HOSTS:
+            return FOREVER
+        return TBC if host in {"classic.warcraftlogs.com", "fresh.warcraftlogs.com",
+                               "tbc.warcraftlogs.com"} else OTHER
     return TBC if game_version in TBC_GAME_VERSIONS else OTHER
 
 

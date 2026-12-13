@@ -16,6 +16,16 @@ A local Tkinter workbench inspired by Auto_tool: dark panels, workflow tabs, col
 
 Default cache and output folders are under `%LOCALAPPDATA%/WoW Forever Raid Studio` (Windows), `~/Library/Application Support/WoW Forever Raid Studio` (macOS), or `${XDG_DATA_HOME:-~/.local/share}/wow-forever-raid-studio` (Linux). Change either in the **Folders** tab; folder overrides last for the current session.
 
+### Mana-potion evidence and healer timeline
+
+Both workbooks include two mana tabs for WoW Forever and TBC:
+
+- **Mana potions** — filter by player, pull or tier. A completed cast and its matching mana gain are one use. Tier comes from the use spell ID, not the gain size or the change between nearby pool readings. If items share an effect, the sheet lists the possibilities rather than claiming an exact item. Logged change and waste are separate columns.
+- **Mana timeline** — observed boss-pull mana for players in the Healer role. Cast samples keep the recorded cap and optional cast cost. Mana gains belong to the recipient and can appear without a pool reading.
+
+
+Older caches are still readable. Known effects can count as uses even if the old cache omitted the gain type; they are marked **Legacy effect only** when no cast is recorded, and their mana details stay blank. Check **Force refresh** to collect those fields. Live coverage was checked on v1; the v2 CLI requests detailed resources, but the Forever v2 event shape has not been verified live.
+
 ## Merge two raid teams
 
 1. Open **Merge two teams**, paste the independent Team A and Team B report links or IDs, and click **Match raids**. On an uncached report this first loads only the fight index.
