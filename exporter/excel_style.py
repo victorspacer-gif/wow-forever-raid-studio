@@ -1,9 +1,10 @@
 """Shared Excel formatting for the two reports."""
 
 from copy import copy
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from math import ceil
+from textwrap import wrap
 
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.formatting.rule import FormulaRule
@@ -51,6 +52,30 @@ def write_row(sheet, row, values, col=1):
     for position, value in enumerate(values, col):
         if value is not None:
             put(sheet, row, position, value)
+
+
+def report_header(sheet, report, *, end_column=1):
+    """Label the opening sheet with the original log start(s), not export time."""
+    def caption(title, start):
+        return f"{title} | {start:%a, %Y-%m-%d %H:%M} UTC"
+
+    if sources := (report.raw.get("merge") or {}).get("sources"):
+        text = "\n".join(
+            f"Team {source['team']}: " + caption(source.get("title") or source["code"],
+                                                 datetime.fromtimestamp(source["start"] / 1000, UTC))
+            for source in sources
+        )
+    else:
+        text = caption(report.meta.get("title") or report.zone, report.date)
+    if end_column > 1:
+        sheet.merge_cells(start_row=2, start_column=1, end_row=2, end_column=end_column)
+    cell = put(sheet, 2, 1, text)
+    cell.font = Font(name="Arial", size=10, bold=True, color="FF17365D")
+    cell.fill = solid("EAF1F8")
+    cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    width = sum(sheet.column_dimensions[get_column_letter(col)].width for col in range(1, end_column + 1))
+    lines = sum(max(1, len(wrap(line, max(8, int(width * 0.85))))) for line in cell.value.splitlines())
+    sheet.row_dimensions[2].height = min(409, 15 * lines + 6)
 
 
 def readability(sheet, freezes=None, headers=(), sections=(), width_limits=None, auto_filter=None):

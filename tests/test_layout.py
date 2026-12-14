@@ -53,7 +53,7 @@ class ForeverLayoutTests(unittest.TestCase):
                                   event("combatantinfo", source=2, stamp=1000, auras=[])])
         sheet = wb["General"]
         self.assertEqual([c.value for c in sheet[1][1:]], ["Ciro [A]", "Alyra [A]", "Bri [B]"])
-        self.assertEqual(sheet.freeze_panes, "B2")
+        self.assertEqual(sheet.freeze_panes, "B3")
         self.assertFalse(sheet.sheet_view.showGridLines)
         self.assertEqual(sheet.column_dimensions["A"].width, 42)
         self.assertLess(sheet.column_dimensions["C"].width, 16)
@@ -74,7 +74,7 @@ class ForeverLayoutTests(unittest.TestCase):
         flask = row_by_label(sheet, "Flask uptime on boss pulls")
         self.assertEqual([sheet.cell(flask, col).value for col in (2, 3, 4)], [None, 0.25, 0])
         self.assertEqual(fill(sheet.cell(flask, 2)), "D9D9D9")
-        expected = {f"B{i}:D{i}" for i in (3, flask, row_by_label(sheet, "Elixir uptime on boss pulls"),
+        expected = {f"B{i}:D{i}" for i in (4, flask, row_by_label(sheet, "Elixir uptime on boss pulls"),
                                           row_by_label(sheet, "Well Fed uptime on boss pulls"))}
         self.assertEqual({str(rule.sqref) for rule in sheet.conditional_formatting}, expected)
 

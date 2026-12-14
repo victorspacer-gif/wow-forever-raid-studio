@@ -14,9 +14,9 @@ CLASS_GRID = Border(left=SEPARATOR, right=RULE, top=RULE, bottom=RULE)
 BAND = Border(top=RULE, bottom=RULE)
 
 
-def legacy_matrix(sheet, *, ability_columns=(), sections=(), detail_rows=()):
+def legacy_matrix(sheet, *, ability_columns=(), sections=(), detail_rows=(), freeze="B2"):
     """Keep the roster dense, with wide labels and explicit grids on data cells."""
-    sheet.freeze_panes = "B2"
+    sheet.freeze_panes = freeze
     sheet.sheet_view.showGridLines = False
     sheet.sheet_format.defaultRowHeight = 15.75
     sheet.row_dimensions[1].height = 19.5

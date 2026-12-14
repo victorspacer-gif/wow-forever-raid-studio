@@ -5,9 +5,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from openpyxl import Workbook
+from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
-from excel_style import PERCENT, color_rule, numeric_bands, paint, put, readability
+from excel_style import PERCENT, color_rule, numeric_bands, paint, put, readability, report_header
 from game_profiles import TBC, drops_row, is_forever, is_tbc
 from forever_colors import CORE_GRADE_TEXT, CORE_THRESHOLDS, EVENT_COLORS, PREP_COLORS, ROLE_COLORS, cast_color, potion_color
 from forever_data import CORE_COLUMNS as FOREVER_CORE, HEALTHSTONE as FOREVER_STONES, NAMES as FOREVER_NAMES, OIL as FOREVER_OILS, POTION as FOREVER_POTIONS, PREP as FOREVER_PREP, RUNE as FOREVER_RUNES, prep_uptime
@@ -357,12 +358,12 @@ def general_forever(sheet, report, metrics):
     from statistics import mean
 
     put(sheet, 1, 1, "WoW Forever — report-wide performance")
-    put(sheet, 2, 1, "Boss-pull preparation (duration-weighted)")
-    put(sheet, 3, 1, "Core prep: Flask / Elixir / Well Fed")
+    put(sheet, 3, 1, "Boss-pull preparation (duration-weighted)")
+    put(sheet, 4, 1, "Core prep: Flask / Elixir / Well Fed")
     categories = tuple(FOREVER_PREP)
-    for row, name in enumerate(categories, 4):
+    for row, name in enumerate(categories, 5):
         put(sheet, row, 1, f"{name} uptime on boss pulls")
-    event_start = 5 + len(categories)
+    event_start = 6 + len(categories)
     put(sheet, event_start, 1, "Consumables")
     use_totals, _ = usage_counts(report)
     groups = (
@@ -394,16 +395,16 @@ def general_forever(sheet, report, metrics):
 
         per_pull_core = [(length, mean(values)) for length, data in observed
                          if (values := [data[name] for name in FOREVER_CORE if data[name] is not None])]
-        put(sheet, 3, col, (sum(length * value for length, value in per_pull_core) /
+        put(sheet, 4, col, (sum(length * value for length, value in per_pull_core) /
                             sum(length for length, _ in per_pull_core)) if per_pull_core else None, PERCENT)
-        for row, category in enumerate(categories, 4):
+        for row, category in enumerate(categories, 5):
             put(sheet, row, col, weighted(category), PERCENT)
         for row, (_, group, _) in enumerate(groups, event_start + 1):
             put(sheet, row, col, sum(use_totals[who, spell] for spell in USE_GROUPS[group]))
 
         for row, spell in enumerate(potion_ids, spell_start):
             put(sheet, row, col, use_totals[who, spell])
-    for row, category in enumerate(categories, 4):
+    for row, category in enumerate(categories, 5):
         for col in range(1, sheet.max_column + 1):
             cell = sheet.cell(row, col)
             paint(cell, PREP_COLORS[category] if col == 1 or cell.value is not None else "D9D9D9")
@@ -412,9 +413,9 @@ def general_forever(sheet, report, metrics):
                           tuple(zip(CORE_THRESHOLDS, CORE_GRADE_TEXT)), operator=">", use_font=True)
     if sheet.max_column > 1:
         for col in range(2, sheet.max_column + 1):
-            if sheet.cell(3, col).value is None:
-                paint(sheet.cell(3, col), "D9D9D9")
-        numeric_bands(sheet, f"B3:{get_column_letter(sheet.max_column)}3",
+            if sheet.cell(4, col).value is None:
+                paint(sheet.cell(4, col), "D9D9D9")
+        numeric_bands(sheet, f"B4:{get_column_letter(sheet.max_column)}4",
                       tuple(zip(CORE_THRESHOLDS, ("6AA84F", "93C47D", "B6D7A8",
                                                         "FFF2CC", "F4CCCC", "EA9999"))), operator=">")
     for row, (_, _, color) in enumerate(groups, event_start + 1):
@@ -439,22 +440,23 @@ def general_forever(sheet, report, metrics):
     put(sheet, sheet.max_row + 2, 1, "Fills identify item families, not grades. Core prep is graded; unknown is gray. "
         "Consumable uses deduplicate casts and eligible instant effects. Shared effect IDs cannot identify the exact item. "
         "See Mana potions for tiers and logged gains. Engineering uses count logged casts only; hits include Oil ticks.")
-    legacy_matrix(sheet, sections={2, event_start, absorbs, engineering, interrupts}, detail_rows={detail})
+    legacy_matrix(sheet, sections={3, event_start, absorbs, engineering, interrupts},
+                  detail_rows={detail}, freeze="B3")
 
 
 def general_other(sheet, report, metrics):
     put(sheet, 1, 1, "Unsupported game version — observed events only")
-    put(sheet, 2, 1, "No consumable, enchant, or mechanics rule set for this game version.")
-    for row, label in enumerate(("Casts", "Interrupts", "Damage done", "Effective healing", "Attributed absorbs"), 4):
+    put(sheet, 3, 1, "No consumable, enchant, or mechanics rule set for this game version.")
+    for row, label in enumerate(("Casts", "Interrupts", "Damage done", "Effective healing", "Attributed absorbs"), 5):
         put(sheet, row, 1, label)
     for col, who in enumerate(report.players, 2):
         p = metrics[who]
         color_player(put(sheet, 1, col, report.actor(who)), report.classes[who])
         for row, value in enumerate((sum(p.casts.values()), sum(p.interrupts.values()),
                                      sum(p.damage.values()), sum(p.healing.values()),
-                                     sum(p.absorbs.values())), 4):
+                                     sum(p.absorbs.values())), 5):
             put(sheet, row, col, value)
-    readability(sheet, "B4", (1, 2), width_limits={1: (48, 70), "default": (16, 28)})
+    readability(sheet, "B5", (1, 3), width_limits={1: (48, 70), "default": (16, 28)})
 
 
 def general(sheet, report, metrics):
@@ -534,7 +536,9 @@ def general(sheet, report, metrics):
         if color:
             for col in range(2, sheet.max_column + 1):
                 paint(sheet.cell(row, col), color)
-    readability(sheet, "B2", (1,), groups, {1: (40, 59), "default": (14, 28)})
+    # This legacy matrix has no formulas or ranges yet; reserve row 2 before styling.
+    sheet.insert_rows(2)
+    readability(sheet, "B3", (1,), {row + 1 for row in groups}, {1: (40, 59), "default": (14, 28)})
 
 
 def role_values(report, who, p):
@@ -936,6 +940,13 @@ def build_rpb(report):
     stacks = stacks_index(report) if is_tbc(getattr(report, "profile", TBC)) else {}
     workbook.active.title = "General"
     general(workbook.active, report, metrics)
+    report_header(workbook.active, report)
+    for cell in workbook.active[1][1:]:
+        if cell.value is not None:
+            dimension = workbook.active.column_dimensions[cell.column_letter]
+            dimension.width = max(dimension.width, min(30, len(cell.value) * 1.2 + 3))
+            cell.alignment = Alignment(horizontal="center", vertical="center", shrink_to_fit=True,
+                                       wrap_text=False)
     for role in ROLES:
         players = [who for who in report.players if report.roles[who] == role]
         role_summary(workbook.create_sheet(role), report, players, metrics, role)

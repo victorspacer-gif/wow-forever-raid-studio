@@ -10,7 +10,7 @@ from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
 from cla_layout import cla_layout, jump
-from excel_style import PERCENT, color_rule, numeric_bands, paint, put, readability, write_row
+from excel_style import PERCENT, color_rule, numeric_bands, paint, put, readability, report_header, write_row
 from game_profiles import TBC, drops_row, is_forever, is_tbc
 from forever_colors import CORE_GRADE_TEXT, PREP_COLORS
 from forever_data import (
@@ -155,20 +155,21 @@ def meta_status(gear):
 
 
 def gear_issues(sheet, report, config, exclude):
-    metadata(sheet, report, 6)
+    paint(put(sheet, 3, 6, "zone"), bold=True)
+    put(sheet, 3, 7, report.zone)
     settings = (
         ("Minimum gem quality", config["minimum_gem_quality"]),
         ("Exclude Mother Shahraz", "yes" if config["exclude_mother_from_gear_audit"] else "no"),
         ("List issue-free players", "yes" if config["show_players_without_issues"] else "no"),
     )
-    for row, entry in enumerate(settings, 1):
+    for row, entry in zip((1, 3, 4), settings):
         write_row(sheet, row, entry)
     paint(sheet["B1"], GEM_SETTING_FILLS.get(config["minimum_gem_quality"]))
-    write_row(sheet, 4, ("Excluded gear ID", "Item"))
-    for row, entry in enumerate(exclude.items(), 5):
+    write_row(sheet, 5, ("Excluded gear ID", "Item"))
+    for row, entry in enumerate(exclude.items(), 6):
         write_row(sheet, row, entry)
         sheet.cell(row, 1).number_format = "0"
-    filter_row = len(exclude) + 6
+    filter_row = len(exclude) + 7
     write_row(sheet, filter_row, ("Player filters",))
     for row, entry in enumerate((
         ("Include players", ", ".join(config["include_players"]) or "All players"),
@@ -176,8 +177,8 @@ def gear_issues(sheet, report, config, exclude):
         ("Mother player exemptions", ", ".join(config["mother_exempt_players"]) or "None"),
     ), filter_row + 1):
         write_row(sheet, row, entry)
-    jump(sheet, "E2", f"A{filter_row}", "Player filters ↓")
-    write_row(sheet, 4, ("Player", "Item [Issue]"), 5)
+    jump(sheet, "E3", f"A{filter_row}", "Player filters ↓")
+    write_row(sheet, 5, ("Player", "Item [Issue]"), 5)
     levels = GEM_QUALITY[config["minimum_gem_quality"]]
     mother_exempt = {name.casefold() for name in config["mother_exempt_players"]}
     engineering_casts = defaultdict(set)
@@ -258,7 +259,7 @@ def gear_issues(sheet, report, config, exclude):
                         issue[f"{name} [gem quality unavailable: {gem_name}]"] = None
                     elif quality < levels:
                         issue[f"{name} [gem below {config['minimum_gem_quality']}: {gem_name}]"] = None
-    row = 5
+    row = 6
     for who in report.players:
         flags = list(issues[who])
         if not checked[who]:
@@ -277,14 +278,15 @@ def gear_issues(sheet, report, config, exclude):
                 sheet.cell(row, 6).alignment = Alignment(shrink_to_fit=True)
             row += 1
     for col in range(7, sheet.max_column + 1):
-        put(sheet, 4, col, "Item [Issue]")
+        put(sheet, 5, col, "Item [Issue]")
     end = get_column_letter(sheet.max_column)
     widths = {1: 23, 2: 29, 3: 2.5, 4: 2.5, 5: 20, **dict.fromkeys(range(6, sheet.max_column + 1), 33)}
     if sheet.max_column < 9:
         widths.update({col: 33 for col in range(sheet.max_column + 1, 10)})
-    cla_layout(sheet, widths, "F5", headers=("A4:B4", f"E4:{end}4", f"A{filter_row}:B{filter_row}"),
-               center=((f"A5:A{4 + len(exclude)}",) if exclude else ()) + ("B1:B3",), right=("F1:F3",),
-               merges=("G1:I1",))
+    cla_layout(sheet, widths, "F6", headers=("A5:B5", f"E5:{end}5", f"A{filter_row}:B{filter_row}"),
+               center=((f"A6:A{5 + len(exclude)}",) if exclude else ()) + ("B1:B4",), right=("F3:F3",),
+               merges=("G3:I3",))
+    report_header(sheet, report, end_column=5)
 
 
 def listing(sheet, report, fight):
@@ -983,7 +985,7 @@ def build_cla(report, config, comparison=None):
     readability(sheet, "A2", (1,), auto_filter=f"A1:B{sheet.max_row}")
     players = {report.actor(who): report.classes[who] for who in report.players}
     for name, col, first, last in (
-        ("gear issues", 5, 5, sheets["gear issues"].max_row),
+        ("gear issues", 5, 6, sheets["gear issues"].max_row),
         ("gear listing", 2, 5, sheets["gear listing"].max_row),
         ("buff consumables", 2, 6, 5 + len(players)),
         ("buff consumables", 2, 9 + len(players), sheets["buff consumables"].max_row),
