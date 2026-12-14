@@ -109,13 +109,70 @@ class ZoneExportTests(unittest.TestCase):
             if 'General' in book:
                 self.assertEqual({c.value for c in book['General'][1][1:] if c.value}, {'Alpha', 'Alpha Tank'})
 
-    def test_split_night_rejects_overlap_even_when_the_bosses_differ(self):
+    def test_split_night_retains_different_bosses_and_deduplicates_matching_trash(self):
         b = fixture('BBBBBBBBBBBBBBBB', 'Alpha')
         b['metadata']['fights'][0]['encounterID'] = 123
         req = self.request(self.a, b)
-        with self.assertRaisesRegex(ValueError, 'overlapping fight times'):
-            service.generate(req, 2981, same_team=True)
-        self.assertFalse(req.output.exists())
+        for path in service.generate(req, 2981, same_team=True):
+            with self.subTest(workbook=path.name):
+                book = load_workbook(path)
+                self.addCleanup(book.close)
+                source = book['Merge sources']
+                self.assertEqual([source[f'D{row}'].value for row in range(9, source.max_row + 1)],
+                                 [77, None, 123])
+                self.assertEqual(book['Overlap decisions'].max_row, 3)
+
+    def test_split_night_keeps_full_pull_instead_of_partial_on_either_side(self):
+        b = fixture('BBBBBBBBBBBBBBBB', 'Alpha')
+        # The same boss was logged partway through by A; B has the full kill.
+        a = self.a
+        a['metadata']['fights'][0].update(startTime=12000, endTime=14000, kill=False)
+        a['streams']['damage_done'][0]['data'][0].update(timestamp=12500, amount=9999)
+        a['metadata']['fights'].append(dict(a['metadata']['fights'][0], id=4, encounterID=90,
+                                            startTime=40000, endTime=45000))
+        b['metadata']['fights'].append(dict(b['metadata']['fights'][0], id=5, encounterID=91,
+                                            startTime=50000, endTime=55000))
+        b['metadata']['startTime'] += 2000
+        for fight in b['metadata']['fights']:
+            fight['startTime'] -= 2000
+            fight['endTime'] -= 2000
+        for event in b['streams']['damage_done'][0]['data']:
+            event['timestamp'] -= 2000
+        req = self.request(a, b)
+        for path in service.generate(req, 2981, same_team=True):
+            book = load_workbook(path)
+            self.addCleanup(book.close)
+            audit = book['Overlap decisions']
+            self.assertTrue(audit['B3'].hyperlink.target.endswith('/BBBBBBBBBBBBBBBB#fight=1'))
+            self.assertTrue(audit['C3'].hyperlink.target.endswith('/AAAAAAAAAAAAAAAA#fight=1'))
+            self.assertIn('coverage', audit['D3'].value)
+        for left, right in ((a,b), (b,a)):
+            raw = merge_reports(left, right, 2981, same_team=True)
+            report = Report(raw, load_config(None))
+            self.assertEqual({f.encounter for f in report.bosses}, {77, 90, 91})
+            self.assertEqual(sum(f.encounter == 77 for f in report.bosses), 1)
+            self.assertNotIn(9999, [e['amount'] for e in report.events('damage_done')])
+
+    def test_split_night_tiebreak_counts_only_fights_in_selected_zone(self):
+        a = self.a
+        b = fixture('BBBBBBBBBBBBBBBB', 'Alpha')
+        b['metadata']['fights'].append(dict(b['metadata']['fights'][0], id=5, encounterID=91,
+                                            startTime=50000, endTime=55000))
+        for fight_id in (6, 7, 8):
+            a['metadata']['fights'].append(dict(a['metadata']['fights'][1], id=fight_id,
+                                                startTime=fight_id*10000, endTime=fight_id*10000+5000))
+        raw = merge_reports(a, b, 2981, same_team=True)
+        self.assertEqual([f['source'] for f in raw['merge']['fights']], ['B', 'B', 'B'])
+        self.assertEqual(len(raw['merge']['sources']), 2)
+        self.assertEqual(len(raw['merge']['overlaps']), 2)
+
+    def test_split_night_keeps_a_distinct_later_wipe_on_the_same_boss(self):
+        b = fixture('BBBBBBBBBBBBBBBB', 'Alpha', start=104900)
+        b['metadata']['fights'][0]['kill'] = False
+        raw = merge_reports(self.a, b, 2981, same_team=True)
+        report = Report(raw, load_config(None))
+        self.assertEqual([f.encounter for f in report.bosses], [77, 77])
+        self.assertEqual(raw['merge']['overlaps'], [])
 
     def test_scoped_empty_roster_uses_retained_events_not_the_report_roster(self):
         for fight in self.a['metadata']['fights']:
@@ -195,6 +252,88 @@ class ZoneExportTests(unittest.TestCase):
         names = [report.actor(p) for p in report.players]
         self.assertEqual(len([name for name in names if name.startswith('Alpha-')]), 2)
         self.assertEqual(names.count('Alpha Tank'), 1)
+
+    def test_four_nights_export_in_chronological_order_with_original_links(self):
+        logs = [fixture(letter * 16, 'Alpha', start=100000 + i * 86400000,
+                        zone=2981 if i < 3 else 4567) for i, letter in enumerate('ABCD')]
+        for i, raw in enumerate(logs):
+            raw['metadata']['fights'][0]['encounterID'] = 77 + i
+            self.cache(raw)
+        codes = [raw['metadata']['code'] for raw in logs]
+        req = service.make_request(codes[3], codes[1], '', True, False, self.root, self.root / 'out',
+                                   additional_reports=(codes[0], codes[2]))
+        for path in service.generate(req, same_team=True):
+            book = load_workbook(path)
+            self.addCleanup(book.close)
+            sources = book['Merge sources']
+            self.assertEqual([sources[f'B{i}'].value for i in range(5, 9)], codes)
+            for letter, code in zip('ABCD', codes):
+                self.assertIn(f'Log {letter}:', book.active['A2'].value)
+                self.assertTrue(any(c.hyperlink and c.hyperlink.target.endswith(f'/{code}#fight=1')
+                                    for c in sources['F']))
+            self.assertEqual([book['Raid match'].cell(4,c).value for c in (3,5,7,9)],
+                             [f'Log {letter} pulls' for letter in 'ABCD'])
+            if 'General' in book:
+                self.assertIn('Alpha', {c.value for c in book['General'][1][1:]})
+                self.assertEqual(len([c for c in book['General'][1][1:] if c.value == 'Alpha']), 1)
+
+    def test_multi_night_rejects_overlap_between_nonadjacent_report_starts(self):
+        from report_merge import merge_raid_nights
+        a = fixture('A'*16, 'Alpha')
+        b = fixture('B'*16, 'Alpha', start=150000)
+        c = fixture('C'*16, 'Alpha', start=220000)
+        a['metadata']['fights'].append(dict(a['metadata']['fights'][0], id=6,
+                                            startTime=130000, endTime=135000))
+        with self.assertRaisesRegex(ValueError, 'AAAAAAAAAAAAAAAA and CCCCCCCCCCCCCCCC overlap'):
+            merge_raid_nights([a,b,c])
+
+    def test_multi_night_rejects_a_mixed_game_or_disconnected_roster(self):
+        from report_merge import merge_raid_nights
+        a = fixture('A'*16, 'Alpha')
+        b = fixture('B'*16, 'Alpha', start=150000)
+        for name, era, expected in (('Alpha', 3, 'same game'), ('Beta', 7, 'No shared character')):
+            c = fixture('C'*16, name, start=220000, era=era)
+            with self.subTest(name=name, era=era), self.assertRaisesRegex(ValueError, expected):
+                merge_raid_nights([a,b,c])
+
+    def test_split_night_keeps_overlapping_pulls_with_disjoint_rosters(self):
+        a = self.a
+        b = fixture('B'*16, 'Beta')
+        for raw in (a,b):
+            raw['metadata']['masterData']['actors'].append(dict(id=8, name='Shared', type='Player', subType='Mage'))
+            raw['metadata']['fights'][2]['friendlyPlayers'].append(8)
+        for path in service.generate(self.request(a,b), 2981, same_team=True):
+            book = load_workbook(path)
+            self.addCleanup(book.close)
+            self.assertEqual(sum(c.value == 77 for c in book['Merge sources']['D']), 2)
+            self.assertIn('Overlap review', book.sheetnames)
+
+    def test_split_night_deduplicates_partial_trash_with_a_matching_roster(self):
+        b = fixture('B'*16, 'Alpha')
+        b['metadata']['fights'][2]['endTime'] = 33000
+        merged = merge_reports(self.a, b, 2981, same_team=True)
+        self.assertEqual(len(merged['merge']['fights']), 2)
+        self.assertEqual(len(merged['merge']['overlaps']), 2)
+
+    def test_explicit_host_mismatch_in_a_third_cached_report_is_rejected(self):
+        from wcl_client import WCLError
+        a,b,c = (fixture(letter*16, 'Alpha', start=100000+i*86400000) for i,letter in enumerate('ABC'))
+        for raw in (a,b,c):
+            self.cache(raw)
+        req = service.make_request('A'*16, 'B'*16, '', True, False, self.root, self.root/'out',
+                                   additional_reports=('https://fresh.warcraftlogs.com/reports/'+'C'*16,))
+        with self.assertRaisesRegex(WCLError, 'different Warcraft Logs host'):
+            service.generate(req, same_team=True)
+
+    def test_extra_reports_reject_duplicates_and_two_report_modes(self):
+        ids = ('A'*16, 'B'*16, 'C'*16)
+        args = (*ids[:2], '', True, False, self.root, self.root / 'out')
+        with self.assertRaisesRegex(ValueError, 'different report IDs'):
+            service.make_request(*args, additional_reports=(ids[0],))
+        req = service.make_request(*args, additional_reports=(ids[2],))
+        for scope, same_team in ((2981, True), (2981, False), (None, False)):
+            with self.subTest(scope=scope, same_team=same_team), self.assertRaisesRegex(ValueError, 'all fights'):
+                service.generate(req, scope, same_team=same_team)
 
     def test_split_night_refuses_shared_name_without_shared_numeric_zone(self):
         b = fixture('BBBBBBBBBBBBBBBB', 'Alpha', start=140000, zone=4567)

@@ -832,7 +832,7 @@ def timeline(sheet, report, comparison, zone):
     metadata(sheet, report, 8, 2)
     write_row(sheet, 2, ("Speedrun zone" if speedrun else "Timeline scope",
                          zone if speedrun else
-                         f"{report.raw['merge']['scope']}; A then B (not wall clock)" if report.raw.get("merge")
+                         f"{report.raw['merge']['scope']}; source order (not wall clock)" if report.raw.get("merge")
                          else f"Zone {scoped}" if scoped else "All logged zones"), 2)
     paint(sheet["C2"], CONTROL_FILL)
     write_row(sheet, 3, ("First log", report.url), 2)

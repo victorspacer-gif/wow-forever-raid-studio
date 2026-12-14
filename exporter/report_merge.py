@@ -2,10 +2,15 @@
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from itertools import accumulate
+from hashlib import sha256
+from itertools import accumulate, combinations
+from string import ascii_uppercase
 
 from game_profiles import FOREVER, TBC, resolve_profile
 from report_data import actor_id, event_type
+
+
+MAX_MERGE_REPORTS = 20
 
 
 def encounter(fight):
@@ -206,16 +211,7 @@ def _character_keys(meta, selected, *, require_realm=False):
             if who in roster and counts[key] == 1 and (key[1] or not require_realm)}
 
 
-def _same_team_scope(left, right, raid_id):
-    meta, version = _validate_pair(left, right, same_team=True)
-    if raid_id is not None:
-        selected = [_by_zone(m).get(raid_id, []) for m in meta]
-        if not all(selected):
-            raise ValueError('Select a numeric fight-zone ID with fights in both logs.')
-    else:
-        selected = [[f for f in m['fights'] if f['endTime'] > f['startTime']] for m in meta]
-        if not all(selected):
-            raise ValueError('Same-team mode needs at least one recorded fight in each log.')
+def _require_disjoint(meta, selected):
     # Cross-check real fight windows, not the report range (which can include idle time).
     windows = [sorted((m['startTime'] + f['startTime'], m['startTime'] + f['endTime']) for f in rows)
                for m, rows in zip(meta, selected)]
@@ -229,13 +225,97 @@ def _same_team_scope(left, right, raid_id):
             i += 1
         else:
             j += 1
+
+
+def _split_night_duplicates(meta, selected, keys):
+    """Pair duplicates one-to-one using source timestamps, not synthetic ones."""
+    def candidates(report, fights):
+        groups = defaultdict(list)
+        for f in fights:
+            key = encounter(f) or f['name'].strip().casefold()
+            start, end = (report['startTime'] + f[k] for k in ('startTime', 'endTime'))
+            groups[key].append((f, start, end))
+        return groups
+
+    groups_a, groups_b = (candidates(m, rows) for m, rows in zip(meta, selected))
+    def roster(fight, source):
+        return {keys[source][who] for who in fight.get('friendlyPlayers') or () if who in keys[source]}
+
+    pairs, ambiguous = [], []
+    for key in groups_a.keys() & groups_b.keys():
+        for a, a0, a1 in groups_a[key]:
+            for b, b0, b1 in groups_b[key]:
+                lengths = a1-a0, b1-b0
+                overlap = min(a1, b1) - max(a0, b0)
+                if overlap <= 0:
+                    continue
+                if 2 * overlap < min(lengths):
+                    continue  # Brief collisions may be separate attempts at the same boss.
+                pa, pb = roster(a, 0), roster(b, 1)
+                shared = len(pa & pb)
+                corroborated = shared > 0 and 2 * shared >= min(len(pa), len(pb))
+                trash_supported = (5 * overlap >= 4 * max(lengths) or
+                                   (5 * overlap >= 4 * min(lengths) and min(abs(a0-b0), abs(a1-b1)) <= 1000))
+                if not corroborated or (not encounter(a) and not trash_supported):
+                    reason = ('Insufficient shared players on these pulls' if not corroborated else
+                              'Trash windows do not align closely enough')
+                    ambiguous.append(dict(name=a['name'], a=a['id'], b=b['id'], reason=reason))
+                    continue
+                pairs.append((-(overlap / max(lengths)), -overlap, abs(a0-b0) + abs(a1-b1),
+                              a['id'], b['id'], a, b, lengths))
+
+    used = [set(), set()]
+    dropped = [set(), set()]
+    decisions = []
+    totals = tuple(map(len, selected))
+    for _, _, _, aid, bid, a, b, lengths in sorted(pairs, key=lambda p: p[:5]):
+        if aid in used[0] or bid in used[1]:
+            continue
+        used[0].add(aid)
+        used[1].add(bid)
+        if abs(lengths[0]-lengths[1]) > 1000:
+            keep, reason = int(lengths[1] > lengths[0]), 'More fight coverage'
+        elif bool(a.get('kill')) != bool(b.get('kill')):
+            keep, reason = int(bool(b.get('kill'))), 'Recorded a kill with comparable coverage'
+        elif totals[0] != totals[1]:
+            keep, reason = int(totals[1] > totals[0]), 'More fights in the selected zone'
+        elif lengths[0] != lengths[1]:
+            keep, reason = int(lengths[1] > lengths[0]), 'More fight coverage'
+        else:
+            keep, reason = 0, 'Equivalent coverage; Log A breaks the tie'
+        discard = 1 - keep
+        pair = a, b
+        dropped[discard].add(pair[discard]['id'])
+        decisions.append(dict(name=pair[keep]['name'], kept_source='AB'[keep], kept_id=pair[keep]['id'],
+                              dropped_source='AB'[discard], dropped_id=pair[discard]['id'], reason=reason,
+                              kept_duration=lengths[keep], dropped_duration=lengths[discard],
+                              start=meta[keep]['startTime'] + pair[keep]['startTime']))
+    decisions.sort(key=lambda row: (row['start'], row['kept_source'], row['kept_id']))
+    retained = [[f for f in rows if f['id'] not in excluded] for rows, excluded in zip(selected, dropped)]
+    warnings = [row for row in ambiguous if row['a'] not in dropped[0] and row['b'] not in dropped[1]]
+    return retained, decisions, sorted(warnings, key=lambda row: (row['a'], row['b']))
+
+
+def _same_team_scope(left, right, raid_id):
+    meta, version = _validate_pair(left, right, same_team=True)
+    if raid_id is not None:
+        selected = [_by_zone(m).get(raid_id, []) for m in meta]
+        if not all(selected):
+            raise ValueError('Select a numeric fight-zone ID with fights in both logs.')
+    else:
+        selected = [[f for f in m['fights'] if f['endTime'] > f['startTime']] for m in meta]
+        if not all(selected):
+            raise ValueError('Same-team mode needs at least one recorded fight in each log.')
+        _require_disjoint(meta, selected)
     keys = tuple(_character_keys(m, rows, require_realm=version == 3) for m, rows in zip(meta, selected))
     if set(keys[0].values()).isdisjoint(keys[1].values()):
         raise ValueError('No shared character found on the friendly rosters. Use two logs from the same team or choose the two-team mode.')
     labels = {label for rows in selected for f in rows
               if isinstance(label := (f.get('gameZone') or {}).get('name'), str) and label}
     names = tuple(sorted(labels, key=str.casefold))
-    return selected, keys, names, version
+    selected, decisions, warnings = (_split_night_duplicates(meta, selected, keys) if raid_id is not None
+                                     else (selected, [], []))
+    return selected, keys, names, version, decisions, warnings
 
 
 def merge_reports(left, right, raid_id=None, *, common_bosses_only=False, same_team=False):
@@ -243,10 +323,11 @@ def merge_reports(left, right, raid_id=None, *, common_bosses_only=False, same_t
     if raid_id is not None and (type(raid_id) is not int or raid_id <= 0):
         raise ValueError('Select a positive numeric fight-zone ID.')
     pair = left,right
+    overlaps, warnings = [], []
     if same_team:
         if common_bosses_only:
             raise ValueError('Shared bosses only is available in the two-team comparison, not same-team mode.')
-        selections, keys, names, version = _same_team_scope(left, right, raid_id)
+        selections, keys, names, version, overlaps, warnings = _same_team_scope(left, right, raid_id)
     else:
         choice = next((m for m in shared_raids(left,right) if m.id == raid_id),None)
         if not choice:
@@ -260,12 +341,60 @@ def merge_reports(left, right, raid_id=None, *, common_bosses_only=False, same_t
         if not common:
             raise ValueError("No boss encounter IDs appear in both reports for this raid. Uncheck Shared bosses only to keep the whole zone.")
         selections = [[f for f in group if encounter(f) in common] for group in selections]
+    return _assemble_merge(pair, selections, keys, names, version, raid_id,
+                           same_team=same_team, common_bosses_only=common_bosses_only, overlaps=overlaps, warnings=warnings)
+
+
+def merge_raid_nights(reports):
+    """Combine original logs in UTC start order, without re-merging synthetic logs."""
+    if not 3 <= len(reports) <= MAX_MERGE_REPORTS:
+        raise ValueError(f'Choose 3 to {MAX_MERGE_REPORTS} reports for a multi-night merge.')
+    reports = sorted(reports, key=lambda raw: (raw['metadata']['startTime'], raw['metadata']['code']))
+    meta = [raw['metadata'] for raw in reports]
+    if len({m['code'] for m in meta}) != len(meta):
+        raise ValueError('Choose different report IDs for each input.')
+    _, version = _validate_pair(*reports[:2], same_team=True)
+    for raw in reports[2:]:
+        _validate_pair(reports[0], raw, same_team=True)
+    selections = [[f for f in m['fights'] if f['endTime'] > f['startTime']] for m in meta]
+    if not all(selections):
+        raise ValueError('Each report needs at least one recorded fight.')
+    for i, j in combinations(range(len(reports)), 2):
+        try:
+            _require_disjoint((meta[i], meta[j]), (selections[i], selections[j]))
+        except ValueError as exc:
+            raise ValueError(f"Reports {meta[i]['code']} and {meta[j]['code']} overlap. "
+                             'Choose non-overlapping originals for a multi-night merge, '
+                             'or use Split-night for two overlapping logs in one zone.') from exc
+    keys = [_character_keys(m, rows, require_realm=version == 3) for m, rows in zip(meta, selections)]
+    # A later night may share players through an intermediate night's roster.
+    rosters = [set(group.values()) for group in keys]
+    connected, pending = {0}, set(range(1, len(rosters)))
+    while pending:
+        known = set().union(*(rosters[i] for i in connected))
+        reached = {i for i in pending if rosters[i] & known}
+        if not reached:
+            raise ValueError('No shared character connects every report to the same team.')
+        connected.update(reached)
+        pending.difference_update(reached)
+    names = sorted({f['gameZone']['name'] for rows in selections for f in rows
+                    if (f.get('gameZone') or {}).get('name')}, key=lambda name: (name.casefold(), name))
+    return _assemble_merge(reports, selections, keys, names, version, None, same_team=True)
+
+
+def _assemble_merge(pair, selections, keys, names, version, raid_id, *, same_team,
+                    common_bosses_only=False, overlaps=(), warnings=()):
+    left, right = pair[:2]
     actors, abilities, fights, streams, details = [], {}, [], defaultdict(list), defaultdict(list)
     sources, provenance, source_ends, aura_breaks = [], [], [], []
     reconciled = {}
     cursor, next_actor = 2000, 1
-    for raw, selected, team, character_keys in zip(pair,selections,'AB',keys):
+    for raw, selected, team, character_keys in zip(pair,selections,ascii_uppercase,keys):
         m = raw['metadata']
+        sources.append(dict(team=team, code=m['code'], title=m['title'], zone=(m.get('zone') or {}).get('id'),
+                            url=f"https://{raw['host']}/reports/{m['code']}", start=m['startTime']))
+        if not selected:
+            continue  # All fights were duplicates; keep source provenance only.
         master = m['masterData']
         selected.sort(key=lambda f:(f['startTime'],f['id']))
 
@@ -315,21 +444,25 @@ def merge_reports(left, right, raid_id=None, *, common_bosses_only=False, same_t
                     new[side+'ID'] = people.get(new[side+'ID'],0)
             streams[name].append(new)
         aura_breaks.extend(t + offset for t in _scope_breaks(m, selected))
-        sources.append(dict(team=team, code=m['code'], title=m['title'], zone=(m.get('zone') or {}).get('id'),
-                            url=f"https://{raw['host']}/reports/{m['code']}", start=m['startTime']))
         source_ends.append(max(f['endTime']+offset for f in selected))
         cursor = source_ends[-1] + 4000
     start = min(s['start'] for s in sources)
     suffix = ('SameTeam' if raid_id is None else f'SameTeam_Z{raid_id}') if same_team else f'Z{raid_id}'
     code = f"Merged_{left['metadata']['code']}_{right['metadata']['code']}_{suffix}"
     mode = ('Same team — all logged fights' if raid_id is None else
-            f'Split night — all fights in zone {raid_id}') if same_team else (
+            f'Split night — zone {raid_id}, duplicate fights counted once') if same_team else (
             'Shared boss pulls only' if common_bosses_only else 'All fights in selected zone')
+    if len(pair) > 2:
+        codes = '-'.join(source['code'] for source in sources)
+        digest = sha256(codes.encode('ascii')).hexdigest()[:16]
+        code = f'Merged_{len(pair)}Logs_{digest}_{suffix}'
     if common_bosses_only:
         code += "_SharedBosses"
     name = ('Combined raid days' if raid_id is None else ' / '.join(names) or f'Zone {raid_id}') if same_team else names[0]
-    return dict(version=left.get('version'),host=left['host'],source_api='Local two-report merge',
-                metadata=dict(code=code,title=f'{name} — Logs A + B' if same_team else f'{name} — Team A + Team B',
+    title = (f'{name} — {len(pair)} logs' if len(pair) > 2 else
+             f'{name} — Logs A + B' if same_team else f'{name} — Team A + Team B')
+    return dict(version=left.get('version'),host=left['host'],source_api='Local report merge',
+                metadata=dict(code=code,title=title,
                               startTime=start,endTime=start+cursor-4000,
                               zone=dict(id=raid_id,name=name),fights=fights,
                               masterData=dict(gameVersion=version,actors=actors,abilities=list(abilities.values()))),
@@ -337,4 +470,4 @@ def merge_reports(left, right, raid_id=None, *, common_bosses_only=False, same_t
                 streams={k:[dict(data=sorted(v,key=lambda e:e['timestamp']),nextPageTimestamp=None)] for k,v in streams.items()},
                 aura_breaks=sorted(set(aura_breaks + (source_ends[:-1] if same_team else []))),
                 merge=dict(sources=sources,fights=provenance,zone_id=raid_id,names=names,scope=mode,
-                           game_version=version, same_team=same_team))
+                           game_version=version, same_team=same_team, overlaps=overlaps, overlap_warnings=warnings))

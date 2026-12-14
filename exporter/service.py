@@ -4,7 +4,7 @@ from pathlib import Path
 
 from main import export, load_config
 from report_data import Report
-from report_merge import merge_reports, report_zones, scope_report, shared_raids
+from report_merge import MAX_MERGE_REPORTS, merge_raid_nights, merge_reports, report_zones, scope_report, shared_raids
 from wcl_client import FETCH_ALIASES, ReportRef, WCLError, read_cache, write_cache
 from wcl_v1 import LegacyWCLClient, normalize_index
 
@@ -18,22 +18,32 @@ class Request:
     refresh: bool
     cache: Path
     output: Path
+    additional: tuple[ReportRef, ...] = ()
 
     @property
     def sources(self):
-        return (self.first,self.second) if self.second else (self.first,)
+        return (self.first,self.second,*self.additional) if self.second else (self.first,)
 
 
-def make_request(first,second,key,offline,refresh,cache,output):
+def make_request(first,second,key,offline,refresh,cache,output, *, additional_reports=()):
     def ref(text):
         x=ReportRef.parse(text.strip())
-        return ReportRef(x.code,x.host or 'forever.warcraftlogs.com')
+        return ReportRef(x.code,x.host or 'forever.warcraftlogs.com', strict_host=x.host is not None)
     a,b=ref(first),ref(second) if second.strip() else None
-    if b and a.code==b.code:
-        raise ValueError('Choose two different report IDs.')
+    if not isinstance(additional_reports, (tuple, list)) or any(
+            not isinstance(text, str) or not text.strip() for text in additional_reports):
+        raise ValueError('Enter a report URL or ID for every added report.')
+    if additional_reports and not b:
+        raise ValueError('Enter both Report A and Report B before adding more reports.')
+    if len(additional_reports) + 2 > MAX_MERGE_REPORTS:
+        raise ValueError(f'Add up to {MAX_MERGE_REPORTS} reports per export.')
+    extras = tuple(map(ref, additional_reports))
+    codes = [source.code for source in (a, b, *extras) if source]
+    if len(set(codes)) != len(codes):
+        raise ValueError('Choose different report IDs for each input.')
     if offline and refresh:
         raise ValueError('Offline and force refresh cannot both be selected.')
-    return Request(a,b,key.strip(),offline,refresh,Path(cache).expanduser(),Path(output).expanduser())
+    return Request(a,b,key.strip(),offline,refresh,Path(cache).expanduser(),Path(output).expanduser(),extras)
 
 
 def _cache(req,ref):
@@ -96,6 +106,8 @@ def inspect_single(req, progress=lambda _:None):
 def inspect_pair(req,progress=lambda _:None, *, same_team=False):
     if not req.second:
         raise ValueError('Enter two report URLs or IDs.')
+    if req.additional:
+        raise ValueError("Additional reports are available only in Same team (all fights) mode.")
     a,b=(_peek(req,r,progress) for r in req.sources)
     matches=shared_raids(a,b,same_team=same_team)
     if not matches:
@@ -111,10 +123,16 @@ def generate(req, raid_id=None, progress=lambda _:None, *, common_bosses_only=Fa
         raise ValueError('Same-team mode needs two reports.')
     if common_bosses_only and (same_team or not req.second):
         raise ValueError('Shared bosses only is available in the two-team comparison.')
+    if req.additional and (not same_team or raid_id is not None):
+        raise ValueError('Additional reports are available only in Same team (all fights) mode.')
     if req.second and raid_id is None and not same_team:
         raise ValueError('Match the reports and select a raid zone first.')
-    data=_load(req,req.first,progress)
-    if req.second:
+    if req.additional:
+        progress(f'Loading {len(req.sources)} same-team reports…')
+        data = merge_raid_nights(tuple(_load(req, source, progress) for source in req.sources))
+    else:
+        data = _load(req, req.first, progress)
+    if req.second and not req.additional:
         second=_load(req,req.second,progress)
         scope = "shared boss attempts only" if common_bosses_only else "all fights in the zone"
         if same_team:
@@ -123,6 +141,10 @@ def generate(req, raid_id=None, progress=lambda _:None, *, common_bosses_only=Fa
         else:
             progress(f'Combining raid zone {raid_id} ({scope}); reconciling fight and actor IDs…')
         data=merge_reports(data,second,raid_id,common_bosses_only=common_bosses_only,same_team=same_team)
+        if overlaps := data['merge'].get('overlaps'):
+            progress(f'Omitted {len(overlaps)} duplicate fight recording(s). See Overlap decisions in both workbooks.')
+        if warnings := data['merge'].get('overlap_warnings'):
+            progress(f'Kept {len(warnings)} ambiguous overlap(s). See Overlap review in both workbooks.')
         del second
     elif raid_id is not None:
         progress(f'Keeping only fights in zone {raid_id}…')

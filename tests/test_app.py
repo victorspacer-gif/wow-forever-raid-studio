@@ -164,6 +164,113 @@ class UiTests(unittest.TestCase):
         self.wait_for_job()
         self.assert_merge_workbooks('All logged zones',{77,78},6,'Log')
 
+    def test_extra_reports_are_removable_and_parked_with_a_notice_in_two_report_modes(self):
+        studio=self.studio
+        studio.tabs.select(studio.merge_tab)
+        studio.first_merge.set('AAAAAAAAAAAAAAAA')
+        studio.second_merge.set('BBBBBBBBBBBBBBBB')
+        self.root.update()
+        add=next((w for w in self.widgets(studio.merge_tab)
+                  if isinstance(w,tk.Button) and w.cget('text')=='+ Add report'),None)
+        assert add is not None,'The merge tab should offer + Add report in all-fights mode'
+        self.assertFalse(add.winfo_ismapped())
+        studio.merge_mode.set(app.ALL_FIGHTS)
+        self.root.update()
+        self.assertTrue(add.winfo_ismapped())
+        primary=self.visible_widgets(tk.Entry)
+        add.invoke()
+        self.root.update()
+        extra,=[w for w in self.visible_widgets(tk.Entry) if w not in primary]
+        extra.insert(0,'CCCCCCCCCCCCCCCC')
+        for mode in (app.SPLIT_NIGHT,app.INDEPENDENT):
+            studio.merge_mode.set(mode)
+            self.root.update()
+            self.assertFalse(add.winfo_ismapped())
+            self.assertFalse(extra.winfo_ismapped())
+            self.assertTrue(studio.match_button.winfo_ismapped())
+            self.assertTrue(any('not included in this mode' in w.cget('text')
+                                for w in self.visible_widgets(tk.Label)))
+        studio.merge_mode.set(app.ALL_FIGHTS)
+        self.root.update()
+        self.assertTrue(extra.winfo_ismapped())
+        self.assertEqual(extra.get(),'CCCCCCCCCCCCCCCC')
+        remove,=[w for w in self.visible_widgets(tk.Button) if w.cget('text')=='Remove']
+        remove.invoke()
+        self.root.update()
+        self.assertFalse(extra.winfo_exists())
+
+    def test_all_fights_exports_three_cached_reports_with_original_links_in_both_workbooks(self):
+        studio=self.studio
+        codes=('AAAAAAAAAAAAAAAA','BBBBBBBBBBBBBBBB','CCCCCCCCCCCCCCCC')
+        first,second,third=(fixture(code,'Alpha',start=start,zone=zone) for code,start,zone in
+                            zip(codes,(100000,140000,180000),(2981,4567,5678)))
+        self.set_merge_reports(first,second)
+        self.cache_report(third)
+        studio.merge_mode.set(app.ALL_FIGHTS)
+        self.root.update()
+        primary=self.visible_widgets(tk.Entry)
+        studio.add_report_button.invoke()
+        studio.add_report_button.invoke()
+        self.root.update()
+        blank,extra=[w for w in self.visible_widgets(tk.Entry) if w not in primary]
+        blank.insert(0,'  ')
+        extra.insert(0,f'  {codes[2]}  ')
+        studio.merge_button.invoke()
+        self.wait_for_job()
+
+        self.assertEqual(len(studio.results),2)
+        prefix='https://forever.warcraftlogs.com/reports/'
+        expected=[f'{prefix}{code}{suffix}' for code in codes for suffix in ('','#fight=1','#fight=2','#fight=3')]
+        for path in studio.results:
+            with self.subTest(workbook=path.name):
+                workbook=load_workbook(path)
+                self.addCleanup(workbook.close)
+                sources=workbook['Merge sources']
+                self.assertEqual(sources['C1'].value,'All logged zones')
+                self.assertCountEqual([cell.hyperlink.target for row in sources.iter_rows()
+                                       for cell in row if cell.hyperlink],expected)
+
+    def test_twenty_report_limit_keeps_actions_visible_and_rows_keyboard_accessible(self):
+        studio=self.studio
+        self.root.geometry('850x710')
+        studio.tabs.select(studio.merge_tab)
+        studio.merge_mode.set(app.ALL_FIGHTS)
+        self.root.update()
+        add=studio.add_report_button
+        primary=self.visible_widgets(tk.Entry)
+        for _ in range(19):
+            add.invoke()
+        self.root.update()
+        entries=[w for w in self.visible_widgets(tk.Entry) if w not in primary]
+        self.assertEqual(len(entries)+len(primary),20)
+        self.assertEqual(add.cget('state'),'disabled')
+        for button in (add,studio.merge_button):
+            self.assertTrue(button.winfo_ismapped())
+            self.assertLessEqual(button.winfo_rooty()+button.winfo_height(),
+                                 studio.merge_tab.winfo_rooty()+studio.merge_tab.winfo_height())
+
+        first,last=entries[0],entries[-1]
+        self.assertLess(first.winfo_rooty(),studio.extra_canvas.winfo_rooty())
+        first.event_generate('<FocusIn>')
+        self.root.update()
+        self.assertGreaterEqual(first.winfo_rooty(),studio.extra_canvas.winfo_rooty())
+        last.event_generate('<FocusIn>')
+        self.root.update()
+        self.assertLessEqual(last.winfo_rooty()+last.winfo_height(),
+                             studio.extra_canvas.winfo_rooty()+studio.extra_canvas.winfo_height())
+        remove=next(w for w in last.master.winfo_children() if isinstance(w,tk.Button))
+        remove.invoke()
+        self.root.update()
+        self.assertEqual(add.cget('state'),'normal')
+
+    def widgets(self,parent):
+        for child in parent.winfo_children():
+            yield child
+            yield from self.widgets(child)
+
+    def visible_widgets(self,kind):
+        return [w for w in self.widgets(self.studio.merge_tab) if isinstance(w,kind) and w.winfo_ismapped()]
+
     def test_independent_teams_can_reduce_the_selected_zone_to_shared_bosses(self):
         studio=self.studio
         self.set_merge_reports(fixture('AAAAAAAAAAAAAAAA','Alpha'),fixture('BBBBBBBBBBBBBBBB','Beta'))

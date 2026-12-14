@@ -88,6 +88,7 @@ class ReportMissing(WCLError):
 class ReportRef:
     code: str
     host: str | None = None
+    strict_host: bool = True
 
     @classmethod
     def parse(cls, value):
@@ -236,6 +237,12 @@ def read_cache(path, ref):
                 or any(not isinstance(page, dict) or not isinstance(page.get("data"), list) for page in pages)
                 or pages[-1].get("nextPageTimestamp") is not None):
             raise WCLError(f"Cache {path} has incomplete {kind} events. Use --refresh to fetch it again.")
+    if ref.strict_host and ref.host and ref.host != data['host']:
+        version = (metadata.get('masterData') or {}).get('gameVersion')
+        # The Forever transport alias is valid only with positive Forever provenance.
+        cached_alias = version == 7 and FETCH_ALIASES.get(ref.host) == data['host']
+        if not cached_alias:
+            raise WCLError(f'Cache {path} came from a different Warcraft Logs host. Use --refresh or the original URL.')
     # These fields belong to a validated export operation, never an upstream cache.
     for derived in ("zone_scope", "aura_breaks", "merge"):
         data.pop(derived, None)
