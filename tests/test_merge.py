@@ -109,4 +109,92 @@ class MergeTests(unittest.TestCase):
         self.assertTrue(report.aura_present(alpha,{17626},report.fights[0].start))
         self.assertFalse(report.aura_present(beta,{17626},report.fights[2].start))
 
+class SameTeamTests(unittest.TestCase):
+    def setUp(self):
+        self.a = fixture('AAAAAAAAAAAAAAAA', 'Alpha', zone=2981)
+        self.b = fixture('BBBBBBBBBBBBBBBB', 'ALPHA', start=86400100000, zone=4567)
+        for raw in (self.a, self.b):
+            raw['metadata']['fights'] = raw['metadata']['fights'][:1]
+            raw['metadata']['masterData']['actors'][0]['server'] = 'Realm One'
+        m = self.b['metadata']
+        m['masterData']['actors'][0]['id'] = 8
+        m['masterData']['actors'][1].update(name='Substitute')
+        m['masterData']['actors'][3]['petOwner'] = 8
+        m['fights'][0].update(friendlyPlayers=[8, 2], encounterID=123)
+        self.b['streams']['damage_done'][0]['data'][0]['sourceID'] = 4
+
+    def test_combines_disjoint_fights_and_reconciles_roster_and_pets(self):
+        raw = merge_reports(self.a, self.b, same_team=True)
+        report = Report(raw, load_config(None))
+        self.assertEqual({report.actor(who) for who in report.players}, {'Alpha','Alpha Tank','Substitute'})
+        self.assertEqual([(f.zone_id, f.encounter) for f in report.bosses], [(2981,77),(4567,123)])
+        hits = list(report.events('damage_done'))
+        self.assertEqual(len(hits), 2)
+        self.assertEqual({report.actor(report.owner(e['sourceID'])) for e in hits}, {'Alpha'})
+        self.assertEqual([(p['source'], p['original_id']) for p in raw['merge']['fights']], [('A',1),('B',1)])
+
+    def test_overlapping_boss_pulls_refused_even_with_different_encounter_ids(self):
+        self.b['metadata']['startTime'] = self.a['metadata']['startTime']
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            merge_reports(self.a, self.b, same_team=True)
+
+    def test_different_realms_do_not_establish_same_roster(self):
+        self.b['metadata']['masterData']['actors'][0]['server'] = 'Realm Two'
+        with self.assertRaisesRegex(ValueError, 'shared character'):
+            merge_reports(self.a, self.b, same_team=True)
+
+    def test_observed_buff_does_not_carry_into_next_log(self):
+        self.a['streams']['buffs'] = [{'data': [dict(type='applybuff', timestamp=10030, fight=1,
+                                                     sourceID=1, targetID=1, abilityGameID=17626)]}]
+        report = Report(merge_reports(self.a, self.b, same_team=True), load_config(None))
+        player = next(p for p in report.players if report.actor(p) == 'Alpha')
+        self.assertTrue(report.aura_present(player,{17626},report.fights[0].start+100))
+        self.assertFalse(report.aura_present(player,{17626},report.fights[1].start+100))
+
+    def test_offline_export_keeps_original_pull_links_and_both_mana_tabs(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from openpyxl import load_workbook
+        from service import generate, make_request
+        from wcl_client import EVENT_STREAMS, write_cache
+        with TemporaryDirectory() as root:
+            folder = Path(root)
+            codes = [raw['metadata']['code'] for raw in (self.a,self.b)]
+            for code, raw in zip(codes,(self.a,self.b)):
+                for stream in EVENT_STREAMS:
+                    raw['streams'].setdefault(stream,[dict(data=[])])
+                write_cache(folder / (code+'.json'),raw)
+            req = make_request(*codes,'',True,False,folder,folder/'reports')
+            for path in generate(req, same_team=True):
+                wb = load_workbook(path)
+                try:
+                    self.assertIn('SameTeam',path.name)
+                    self.assertIn('Mana potions',wb.sheetnames)
+                    self.assertIn('Mana timeline',wb.sheetnames)
+                    self.assertNotIn('Healer mana charts',wb.sheetnames)
+                    self.assertEqual(wb['Merge sources']['B4'].value,'Report ID')
+                    self.assertEqual(wb['Merge sources']['A4'].value,'Log')
+                    for row, code in zip((9,10),codes):
+                        self.assertTrue(wb['Merge sources'][f'F{row}'].hyperlink.target.endswith(f'/{code}#fight=1'))
+                finally:
+                    wb.close()
+
+    def test_tbc_same_team_preserves_tbc_rules_and_fights_in_both_zones(self):
+        from cla_builder import build_cla
+        for raw in (self.a, self.b):
+            raw['host'] = 'classic.warcraftlogs.com'
+            raw['metadata']['masterData']['gameVersion'] = 3
+        raw = merge_reports(self.a, self.b, same_team=True)
+        config = load_config(None)
+        report = Report(raw, config)
+        self.assertEqual(report.profile, 'tbc')
+        wb = build_cla(report, config)
+        self.assertNotIn('enchant effects A', wb.sheetnames)
+        self.assertEqual([wb['fightsBT'][cell].value for cell in ('H7','H8')], [1,2])
+        self.assertIsNotNone(wb['fightsBT']['B8'].value)
+        self.b['metadata']['masterData']['gameVersion'] = 7
+        with self.assertRaisesRegex(ValueError, 'same game'):
+            merge_reports(self.a, self.b, same_team=True)
+
+
 if __name__=='__main__': unittest.main()

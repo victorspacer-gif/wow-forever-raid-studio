@@ -124,7 +124,12 @@ class Report:
         participant_ids = {who for fight in self.fights for who in fight.players}
         participant_ids.update(who for snapshots in self.snapshots.values() for who in snapshots)
         if not participant_ids:
-            participant_ids.update(self.actors)
+            if self.raw.get('zone_scope') is not None or self.raw.get('merge'):
+                for kind in self.raw['streams']:
+                    for event in self.events(kind):
+                        participant_ids.update(self.owner(actor_id(event, side)) for side in ('source', 'target'))
+            else:
+                participant_ids.update(self.actors)
             participant_ids.difference_update(who for fight in self.fights for who in fight.enemies)
         included = {n.casefold() for n in config["include_players"]}
         excluded = {n.casefold() for n in config["exclude_players"]}
@@ -212,10 +217,13 @@ class Report:
                         ts = self.fights_by_id[fid].start
                         timeline[who].append((ts, 0, 0, "snapshot", aura_ids(snapshot), 0))
         result = defaultdict(lambda: defaultdict(list))
+        breaks = self.raw.get('aura_breaks', [])
         for who, entries in timeline.items():
             # Each key represents one stack-independent aura from one caster.
             opened = {}
             seen = set()
+            source_start = 0
+            entries.extend((ts, 4, 0, 'scope_break', 0, 0) for ts in breaks)
 
             def close(key, when):
                 start, expires = opened.pop(key)
@@ -224,6 +232,12 @@ class Report:
                     result[who][key].append((start, end))
 
             for ts, _, _, kind, spell, source in sorted(entries, key=lambda row: row[:3]):
+                if kind == 'scope_break':
+                    for key in list(opened):
+                        close(key, ts)
+                    seen.clear()
+                    source_start = ts
+                    continue
                 if kind == "death":
                     for key in list(opened):
                         close(key, ts)
@@ -248,7 +262,7 @@ class Report:
                         close(active, ts)
                     if not matches and key not in seen:
                         fight = self.fight_for({"timestamp": ts})
-                        result[who][key].append((fight.start if fight else 0, ts))
+                        result[who][key].append((max(source_start, fight.start if fight else 0), ts))
                 else:
                     if key not in opened and anonymous != key and anonymous in opened:
                         opened[key] = opened.pop(anonymous)

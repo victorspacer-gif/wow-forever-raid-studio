@@ -74,10 +74,13 @@ def obtain(ref, options):
     return data
 
 
-def export(report, comparison, config, destination):
+def export(report, comparison, config, destination, *, zone_id=None):
+    if zone_id is not None and (type(zone_id) is not int or zone_id <= 0):
+        raise ValueError('Select a positive numeric fight-zone ID.')
     destination.mkdir(parents=True, exist_ok=True)
-    rpb_path = destination / f"RPB_{report.code}.xlsx"
-    cla_path = destination / f"CLA_{report.code}.xlsx"
+    suffix = f'{report.code}_Z{zone_id}' if zone_id is not None else report.code
+    rpb_path = destination / f"RPB_{suffix}.xlsx"
+    cla_path = destination / f"CLA_{suffix}.xlsx"
     with tempfile.TemporaryDirectory(prefix=".tbc-xlsx-", dir=destination) as temporary:
         staging = Path(temporary)
         for filename, workbook in ((rpb_path.name, build_rpb(report)),

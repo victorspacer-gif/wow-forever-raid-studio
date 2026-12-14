@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 HERE = Path(__file__).resolve().parent
 if (HERE/'exporter').is_dir():
     sys.path.insert(0,str(HERE/'exporter'))
-from service import generate, inspect_pair, make_request
+from service import generate, inspect_pair, inspect_single, make_request
 
 BG,PANEL,FG,MUTED = '#1a1a1a','#252525','#e8e8e8','#a5a5a5'
 BLUE,TEAL,GREEN,ORANGE,RED,PURPLE = '#0a84ff','#5ac8fa','#30d158','#ff9f0a','#ff6861','#bf5af2'
@@ -21,6 +21,8 @@ BORDER,FIELD,INK = '#3b3b3b','#141414','#141414'
 UI_FONT = 'Segoe UI' if sys.platform=='win32' else 'Helvetica' if sys.platform=='darwin' else 'DejaVu Sans'
 MONO_FONT = 'Consolas' if sys.platform=='win32' else 'Menlo' if sys.platform=='darwin' else 'DejaVu Sans Mono'
 BODY,BOLD,SMALL,MONO,TITLE = (UI_FONT,10),(UI_FONT,10,'bold'),(UI_FONT,9),(MONO_FONT,10),(UI_FONT,17,'bold')
+FULL_REPORT = 'Full report (all fights)'
+INDEPENDENT, SPLIT_NIGHT, ALL_FIGHTS = 'independent', 'split_night', 'all_fights'
 
 
 def app_home():
@@ -44,6 +46,9 @@ class RaidStudio:
         self.busy=False
         self.events=queue.Queue()
         self.matches=[]
+        self.single_zones=[]
+        self.lookup_revisions={'single_lookup':0,'match':0}
+        self.lookup_status=None
         self.results=()
         self.key=tk.StringVar(root)
         self.offline=tk.BooleanVar(root)
@@ -53,12 +58,17 @@ class RaidStudio:
         self.single=tk.StringVar(root)
         self.first_merge=tk.StringVar(root)
         self.second_merge=tk.StringVar(root)
+        self.merge_mode=tk.StringVar(root,value=INDEPENDENT)
         self.common_bosses_only=tk.BooleanVar(root,value=False)
         self.status=tk.StringVar(root,value='Ready')
-        self.match_detail=tk.StringVar(root,value='Load two reports to see the raid zones they share.')
+        self.match_detail=tk.StringVar(root)
         self._build()
-        for field in (self.first_merge,self.second_merge,self.cache,self.offline,self.refresh):
+        access=(self.key,self.cache,self.offline,self.refresh)
+        for field in (self.single,*access):
+            field.trace_add('write',self._clear_single_zones)
+        for field in (self.first_merge,self.second_merge,self.merge_mode,*access):
             field.trace_add('write',self._clear_match)
+        self._select()
         root.after(75,self._poll)
         root.protocol('WM_DELETE_WINDOW',self._close)
 
@@ -75,7 +85,13 @@ class RaidStudio:
         card.pack(fill='x',pady=(0,9),ipadx=6,ipady=5)
         self._label(card,title,font=BOLD,color=TEAL).pack(fill='x',padx=12,pady=(5,3))
         if note:
-            self._label(card,note,color=MUTED,font=SMALL,wraplength=900,justify='left').pack(fill='x',padx=12,pady=(0,6))
+            label=self._label(card,note,color=MUTED,font=SMALL,wraplength=900,justify='left')
+            label.pack(fill='x',padx=12,pady=(0,6))
+            def wrap(event):
+                width=max(1,event.width-4)
+                if int(label.cget('wraplength'))!=width:
+                    label.configure(wraplength=width)
+            label.bind('<Configure>',wrap)
         return card
 
     def _field(self,parent,label,var,*,secret=False,browse=False):
@@ -134,7 +150,7 @@ class RaidStudio:
         self.tabs.pack(fill='both',expand=True)
         self.single_tab,self.merge_tab,self.folders_tab,self.log_tab=[tk.Frame(self.tabs,bg=BG) for _ in range(4)]
         for view,title in zip((self.single_tab,self.merge_tab,self.folders_tab,self.log_tab),
-                              ('Single report','Merge two teams','Folders','Activity log')):
+                              ('Single report','Merge reports','Folders','Activity log')):
             self.tabs.add(view,text=title)
         self._single_view()
         self._merge_view()
@@ -165,31 +181,44 @@ class RaidStudio:
         card=self._card(self.single_tab,'REPORT INPUT','Paste a full Warcraft Logs link or a 16-character ID. Bare IDs use WoW Forever; use a full URL for another supported branch.')
         self.single_entry=self._field(card,'Report URL / ID',self.single)
         self.single_entry.bind('<Return>',lambda _:self._run_single())
+        scope=tk.Frame(card,bg=PANEL)
+        scope.pack(fill='x',padx=12,pady=(1,5))
+        self._label(scope,'Export scope',font=BOLD,width=23).pack(side='left',padx=(0,6))
+        self.single_zone_box=ttk.Combobox(scope,state='readonly',values=(FULL_REPORT,))
+        self.single_zone_box.current(0)
+        self.single_zone_box.pack(side='left',fill='x',expand=True)
+        self.single_lookup_button=self._button(scope,'Look up zones',self._run_single_lookup,BLUE)
+        self.single_lookup_button.pack(side='left',padx=(7,0))
         self.single_button=self._button(card,'Generate CLA + RPB',self._run_single,GREEN)
-        self.single_button.pack(anchor='e',padx=12,pady=5)
+        self.single_button.pack(anchor='e',padx=12,pady=(0,5))
         help_card=self._card(self.single_tab,'GENERATES TWO EXCEL WORKBOOKS',
-                    'CLA: raid validation, gear, enchants, prep and timeline.  RPB: role totals, observed casts and consumable use. Both include the full single report, even if a pasted URL has fight filters.')
-        self._label(help_card,'Use Merge two teams to combine only a raid zone shared by two Forever reports.',color=MUTED,font=SMALL).pack(fill='x',padx=12,pady=(0,7))
+                    'CLA: raid validation, gear, enchants, prep and timeline.  RPB: role totals, observed casts and consumable use. Both default to the full report and ignore URL fight filters. Look up zones to export only one numeric fight-zone ID.')
+        self._label(help_card,'Use Merge reports for two separate logs.',color=MUTED,font=SMALL).pack(fill='x',padx=12,pady=(0,7))
 
     def _merge_view(self):
         self.merge_tab.configure(padx=2,pady=8)
-        card=self._card(self.merge_tab,'MERGE INPUTS','Choose the report for each independent raid team. Input order is kept as Team A, then Team B.')
-        self._field(card,'Team A report',self.first_merge)
-        self._field(card,'Team B report',self.second_merge)
+        card=self._card(self.merge_tab,'MERGE INPUTS','Same-team logs: enter the earlier report first. Both must be WoW Forever or both TBC Classic (use full TBC URLs). Independent teams: Forever only.')
+        self._field(card,'Report A',self.first_merge)
+        self._field(card,'Report B',self.second_merge)
+        modes=tk.Frame(card,bg=PANEL)
+        modes.pack(fill='x',padx=12,pady=(1,4))
+        for text,mode in (('Independent teams',INDEPENDENT),('Split-night (same team)',SPLIT_NIGHT),('Same team (all fights)',ALL_FIGHTS)):
+            tk.Radiobutton(modes,text=text,variable=self.merge_mode,value=mode,bg=PANEL,fg=FG,
+                           activebackground=PANEL,activeforeground=FG,selectcolor=FIELD,font=SMALL,
+                           highlightthickness=0).pack(side='left',padx=(0,12))
         buttons=tk.Frame(card,bg=PANEL)
         buttons.pack(fill='x',padx=12,pady=(2,4))
-        self.match_button=self._button(buttons,'Match raids',self._run_match,BLUE)
+        self.match_button=self._button(buttons,'Look up shared zones',self._run_match,BLUE)
         self.merge_button=self._button(buttons,'Generate combined CLA + RPB',self._run_merge,GREEN)
-        self.match_button.pack(side='left')
-        self.merge_button.pack(side='right')
-        self.merge_button.configure(state='disabled')
+        buttons.columnconfigure(2,weight=1)
+        self.match_button.grid(row=0,column=0,sticky='w')
+        self.merge_button.grid(row=0,column=2,sticky='e')
         self.common_bosses_button=tk.Checkbutton(
             buttons,text='Shared bosses only',variable=self.common_bosses_only,command=self._select,
             bg=PANEL,fg=FG,activebackground=PANEL,activeforeground=FG,selectcolor=FIELD,
             highlightthickness=0,font=SMALL)
-        self.common_bosses_button.pack(side='left',padx=(12,0))
-        grid=tk.Frame(self.merge_tab,bg=PANEL,highlightthickness=1,highlightbackground=BORDER)
-        grid.pack(fill='both',expand=True)
+        self.common_bosses_button.grid(row=0,column=1,padx=(12,0))
+        self.match_card=grid=tk.Frame(self.merge_tab,bg=PANEL,highlightthickness=1,highlightbackground=BORDER)
         self._label(grid,'SHARED RAID ZONES',font=BOLD,color=TEAL).pack(fill='x',padx=12,pady=(5,3))
         cols={'zone':('Matching raid / zone names',325),'id':('Fight-zone ID',109),'a':('A boss pulls',91),
               'b':('B boss pulls',91),'enc':('Shared bosses',125)}
@@ -205,6 +234,9 @@ class RaidStudio:
         self.table.pack(side='left',fill='both',expand=True)
         self.table.bind('<<TreeviewSelect>>',self._select)
         self._label(grid,textvariable=self.match_detail,font=SMALL,color=MUTED,wraplength=880,justify='left').pack(fill='x',padx=12,pady=(1,6))
+        self.all_fights_card=self._card(self.merge_tab,'ALL FIGHTS FROM BOTH REPORTS',
+            'Keeps both logs across all zones and combines matching players. Use complementary logs, not two recordings of the same pulls. No zone lookup is needed.')
+        self.all_fights_card.pack_forget()
 
     def _toggle_key(self):
         masked=bool(self.key_entry.cget('show'))
@@ -235,22 +267,44 @@ class RaidStudio:
         self.log.see('end')
         self.log.configure(state='disabled')
 
-    def _state(self,text,color=TEAL):
+    def _state(self,text,color=TEAL,*,lookup=None):
+        self.lookup_status=lookup
         self.status.set(text)
         self.status_label.configure(fg=color)
         self._log(text)
 
     def _clear_match(self,*_):
+        self.lookup_revisions['match']+=1
+        if self.lookup_status=='match':
+            self._state('Shared-zone choices cleared.')
         self.matches=[]
         for iid in self.table.get_children():
             self.table.delete(iid)
-        self.match_detail.set('Load two reports to see the raid zones they share.')
         self._select()
 
-    def _select(self,_=None):
+    def _selected_match(self):
         pick=self.table.selection()
-        selected=next((m for m in self.matches if pick and str(m.id)==pick[0]),None)
-        reduced=self.common_bosses_only.get()
+        return next((m for m in self.matches if pick and str(m.id)==pick[0]),None)
+
+    def _select(self,_=None):
+        mode=self.merge_mode.get()
+        independent=mode==INDEPENDENT
+        if independent:
+            self.common_bosses_button.grid()
+        else:
+            self.common_bosses_button.grid_remove()
+        if mode==ALL_FIGHTS:
+            self.match_button.grid_remove()
+            self.match_card.pack_forget()
+            self.all_fights_card.pack(fill='x',pady=(0,9),ipadx=6,ipady=5)
+            ready=self.first_merge.get().strip() and self.second_merge.get().strip()
+            self.merge_button.configure(state='normal' if not self.busy and ready else 'disabled')
+            return
+        self.match_button.grid()
+        self.all_fights_card.pack_forget()
+        self.match_card.pack(fill='both',expand=True)
+        selected=self._selected_match()
+        reduced=independent and self.common_bosses_only.get()
         scope_valid=selected and (not reduced or selected.common_encounters)
         self.merge_button.configure(state='normal' if not self.busy and scope_valid else 'disabled')
         if selected and reduced:
@@ -258,11 +312,15 @@ class RaidStudio:
             self.match_detail.set(f'Reduced scope: {count} shared boss encounter(s). Keeps all their pulls; excludes trash and other bosses.' if count else
                                   'No shared boss encounters. Uncheck Shared bosses only to export the full selected zone.')
         elif selected:
-            self.match_detail.set(f'Full selected zone: A {selected.fights[0]} fights + B {selected.fights[1]} fights, including trash and bosses only one team pulled. Matching uses fight-zone IDs.')
+            self.match_detail.set(f'Full selected zone: A {selected.fights[0]} fights + B {selected.fights[1]} fights, including trash and bosses found in only one report.')
+        elif independent:
+            self.match_detail.set('Look up zones shared by the two teams, then select a numeric fight-zone ID.')
+        else:
+            self.match_detail.set('Look up the zone shared by both parts of the raid. The bosses do not have to overlap.')
 
     def _request(self,merge):
         if merge and not self.second_merge.get().strip():
-            raise ValueError('Enter the report IDs for both teams.')
+            raise ValueError('Enter both report URLs or IDs.')
         if not (self.cache.get().strip() and self.output.get().strip()):
             raise ValueError('Set both folders under the Folders tab.')
         return make_request(self.first_merge.get() if merge else self.single.get(),
@@ -270,21 +328,40 @@ class RaidStudio:
                             self.refresh.get(),self.cache.get(),self.output.get())
 
     def _run_single(self):
-        self._launch('export',False)
+        pick=self.single_zone_box.current()
+        if pick<0:
+            self._state('Choose Full report or look up zones and select one before exporting.',ORANGE)
+            return
+        self._launch('export',False,self.single_zones[pick-1].id if pick>0 else None)
+
+    def _clear_single_zones(self,*_):
+        self.lookup_revisions['single_lookup']+=1
+        needs_choice=self.single_zone_box.current()!=0
+        self.single_zones=[]
+        self.single_zone_box.configure(values=(FULL_REPORT,))
+        if needs_choice:
+            self.single_zone_box.set('')
+            self._state('Zone choice cleared. Choose Full report or look up zones again.',ORANGE)
+        else:
+            self.single_zone_box.current(0)
+
+    def _run_single_lookup(self):
+        if not self.busy:
+            self._clear_single_zones()
+            self._launch('single_lookup',False)
 
     def _run_match(self):
-        if not self.busy:
+        if not self.busy and self.merge_mode.get()!=ALL_FIGHTS:
             self._clear_match()
             self._launch('match',True)
 
     def _run_merge(self):
-        pick=self.table.selection()
-        if pick:
-            self._launch('export',True,int(pick[0]))
-
-    @staticmethod
-    def _signature(request):
-        return tuple(request.sources),request.offline,request.refresh,request.cache
+        if self.merge_mode.get()==ALL_FIGHTS:
+            self._launch('export',True)
+            return
+        selected=self._selected_match()
+        if selected and (not self.common_bosses_only.get() or self.merge_mode.get()!=INDEPENDENT or selected.common_encounters):
+            self._launch('export',True,selected.id)
 
     def _launch(self,kind,merge,zone=None):
         if self.busy:
@@ -296,15 +373,16 @@ class RaidStudio:
             return
         self.busy=True
         self.bar.start(12)
-        for button in (self.single_button,self.match_button,self.merge_button):
+        for button in (self.single_button,self.single_lookup_button,self.match_button,self.merge_button):
             button.configure(state='disabled')
-        self._state('Finding shared raid zones…' if kind=='match' else 'Preparing export…',ORANGE)
+        self._state({'match':'Finding shared raid zones…','single_lookup':'Looking up raid zones…'}.get(kind,'Preparing export…'),ORANGE)
         key=request.key
-        signature=self._signature(request)
-        reduced=merge and self.common_bosses_only.get()
+        revision=self.lookup_revisions.get(kind)
+        same_team=merge and self.merge_mode.get()!=INDEPENDENT
+        reduced=merge and not same_team and self.common_bosses_only.get()
         events=self.events
         def progress(text):
-            events.put(('progress',safe_message(text,key)))
+            events.put(('progress',kind,revision,safe_message(text,key)))
         class ApiProgress(logging.Handler):
             def emit(self,record):
                 if record.thread==worker_id:
@@ -318,35 +396,46 @@ class RaidStudio:
             handler=ApiProgress()
             logger.addHandler(handler)
             try:
-                value=inspect_pair(request,progress) if kind=='match' else generate(
-                    request,zone,progress,common_bosses_only=reduced)
-                events.put((kind,(value,signature)))
+                if kind=='match':
+                    value=inspect_pair(request,progress,same_team=same_team)
+                elif kind=='single_lookup':
+                    value=inspect_single(request,progress)
+                else:
+                    value=generate(request,zone,progress,common_bosses_only=reduced,same_team=same_team)
+                outcome='done'
             except Exception as exc:
-                events.put(('error',safe_message(exc,key)))
+                outcome,value='error',safe_message(exc,key)
             finally:
                 logger.removeHandler(handler)
                 logger.setLevel(previous)
+            events.put((outcome,kind,revision,value))
         worker_id=None
         threading.Thread(target=worker,daemon=True,name='raid-report-job').start()
 
     def _poll(self):
         try:
             while True:
-                kind,data=self.events.get_nowait()
-                if kind=='progress':
-                    self._state(data,ORANGE)
+                event,kind,revision,data=self.events.get_nowait()
+                stale=revision!=self.lookup_revisions.get(kind)
+                if event=='progress':
+                    if not stale:
+                        self._state(data,ORANGE)
                     continue
                 self.busy=False
                 self.bar.stop()
                 self.bar.configure(value=0)
-                for b in (self.single_button,self.match_button):
+                for b in (self.single_button,self.single_lookup_button,self.match_button):
                     b.configure(state='normal')
-                if kind=='error':
-                    self._state(data,RED)
+                if stale:
+                    self._state('Lookup discarded because the inputs changed.',ORANGE)
+                elif event=='error':
+                    self._state(data,RED,lookup=kind if revision is not None else None)
                 elif kind=='match':
-                    self._display_matches(*data)
+                    self._display_matches(data)
+                elif kind=='single_lookup':
+                    self._display_single_zones(data)
                 elif kind=='export':
-                    self.results=data[0]
+                    self.results=data
                     for b in (self.open_folder,self.open_rpb,self.open_cla):
                         b.configure(state='normal')
                     self.result_text.configure(text='WORKBOOKS  ·  CLA and RPB ready',fg=GREEN)
@@ -358,20 +447,28 @@ class RaidStudio:
             pass
         self.root.after(75,self._poll)
 
-    def _display_matches(self,value,signature):
-        try:
-            current=self._signature(self._request(True))
-        except ValueError:
-            current=()
-        if current!=signature:
-            self._state('Report fields changed while matching. Click Match raids again.',ORANGE)
+    def _display_single_zones(self,value):
+        needs_choice=self.single_zone_box.current()<0
+        self.single_zones,_=value
+        values=[f"Zone {m.id}  ·  {' / '.join(m.names)}  ·  {m.fights[0]} fights ({m.pulls[0]} boss pulls)" for m in self.single_zones]
+        self.single_zone_box.configure(values=(FULL_REPORT,*values))
+        if not needs_choice:
+            self.single_zone_box.current(0)
+        if values:
+            self._state(f'{len(values)} raid zone(s) found. Choose a zone or Full report.',GREEN,lookup='single_lookup')
+        else:
+            self._state('No raid zones found. Full report is still available.',ORANGE,lookup='single_lookup')
+
+    def _display_matches(self,value):
+        self.matches,_=value
+        if not self.matches:
+            self._state('No shared numeric fight-zone IDs found.',ORANGE,lookup='match')
             return
-        self.matches,descriptors=value
         for m in self.matches:
             self.table.insert('','end',iid=str(m.id),values=(' / '.join(m.names),m.id,*m.pulls,len(m.common_encounters)))
         self.table.selection_set(str(self.matches[0].id))
         self._select()
-        self._state(f'{len(self.matches)} shared raid zone(s). Select a row, then generate the combined workbooks.',GREEN)
+        self._state(f'{len(self.matches)} shared raid zone(s). Select a row, then generate the combined workbooks.',GREEN,lookup='match')
 
     def _close(self):
         if not self.busy or messagebox.askyesno('Exit Raid Studio','An export is running. Exit and stop it?',parent=self.root):

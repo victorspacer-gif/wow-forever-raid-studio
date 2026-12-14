@@ -4,7 +4,7 @@ from pathlib import Path
 
 from main import export, load_config
 from report_data import Report
-from report_merge import merge_reports, shared_raids
+from report_merge import merge_reports, report_zones, scope_report, shared_raids
 from wcl_client import FETCH_ALIASES, ReportRef, WCLError, read_cache, write_cache
 from wcl_v1 import LegacyWCLClient, normalize_index
 
@@ -81,31 +81,54 @@ def _load(req,ref,progress):
     return data
 
 
-def inspect_pair(req,progress=lambda _:None):
+def _descriptor(raw):
+    meta = raw['metadata']
+    return dict(title=meta['title'], zone=(meta.get('zone') or {}).get('id'))
+
+
+def inspect_single(req, progress=lambda _:None):
+    if req.second:
+        raise ValueError('Choose one report to list its raid zones.')
+    raw = _peek(req, req.first, progress)
+    return report_zones(raw), (_descriptor(raw),)
+
+
+def inspect_pair(req,progress=lambda _:None, *, same_team=False):
     if not req.second:
-        raise ValueError('Enter the report IDs for both teams.')
+        raise ValueError('Enter two report URLs or IDs.')
     a,b=(_peek(req,r,progress) for r in req.sources)
-    matches=shared_raids(a,b)
+    matches=shared_raids(a,b,same_team=same_team)
     if not matches:
-        raise ValueError('No matching numeric fight-zone ID with boss pulls in both reports.')
-    return matches,tuple(dict(title=raw['metadata']['title'],zone=(raw['metadata'].get('zone') or {}).get('id'))
-                         for raw in (a,b))
+        detail = 'fights' if same_team else 'boss pulls'
+        raise ValueError(f'No matching numeric fight-zone ID with {detail} in both reports.')
+    return matches, (_descriptor(a), _descriptor(b))
 
 
-def generate(req, raid_id=None, progress=lambda _:None, *, common_bosses_only=False):
-    if req.second and raid_id is None:
+def generate(req, raid_id=None, progress=lambda _:None, *, common_bosses_only=False, same_team=False):
+    if raid_id is not None and (type(raid_id) is not int or raid_id <= 0):
+        raise ValueError('Select a positive numeric fight-zone ID.')
+    if same_team and not req.second:
+        raise ValueError('Same-team mode needs two reports.')
+    if common_bosses_only and (same_team or not req.second):
+        raise ValueError('Shared bosses only is available in the two-team comparison.')
+    if req.second and raid_id is None and not same_team:
         raise ValueError('Match the reports and select a raid zone first.')
-    if not req.second and raid_id is not None:
-        raise ValueError('Select two reports to combine a raid.')
     data=_load(req,req.first,progress)
     if req.second:
         second=_load(req,req.second,progress)
         scope = "shared boss attempts only" if common_bosses_only else "all fights in the zone"
-        progress(f'Combining raid zone {raid_id} ({scope}); reconciling fight and actor IDs…')
-        data=merge_reports(data,second,raid_id,common_bosses_only=common_bosses_only)
+        if same_team:
+            scope = f'zone {raid_id}' if raid_id is not None else 'all zones'
+            progress(f'Stitching same-team logs ({scope}); reconciling the roster and fight IDs…')
+        else:
+            progress(f'Combining raid zone {raid_id} ({scope}); reconciling fight and actor IDs…')
+        data=merge_reports(data,second,raid_id,common_bosses_only=common_bosses_only,same_team=same_team)
         del second
+    elif raid_id is not None:
+        progress(f'Keeping only fights in zone {raid_id}…')
+        data=scope_report(data, raid_id)
     config=load_config(None)
     progress('Building CLA and RPB workbooks…')
     report=Report(data,config)
-    paths=export(report,None,config,req.output)
+    paths=export(report,None,config,req.output,zone_id=raid_id if not req.second else None)
     return tuple(path.resolve() for path in paths)

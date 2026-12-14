@@ -236,6 +236,9 @@ def read_cache(path, ref):
                 or any(not isinstance(page, dict) or not isinstance(page.get("data"), list) for page in pages)
                 or pages[-1].get("nextPageTimestamp") is not None):
             raise WCLError(f"Cache {path} has incomplete {kind} events. Use --refresh to fetch it again.")
+    # These fields belong to a validated export operation, never an upstream cache.
+    for derived in ("zone_scope", "aura_breaks", "merge"):
+        data.pop(derived, None)
     return data
 
 

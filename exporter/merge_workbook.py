@@ -11,16 +11,19 @@ def _date(ms):
 
 def add_merge_sheets(book, info):
     sources = book.create_sheet('Merge sources')
-    write_row(sources,1,('WoW Forever · Combined raid','Fight-zone ID',info['zone_id']))
+    label = 'Log' if info.get('same_team') else 'Team'
+    game = 'TBC Classic' if info.get('game_version') == 3 else 'WoW Forever'
+    write_row(sources,1,(f'{game} · Combined raid', 'Fight-zone ID' if info['zone_id'] else 'Zones',
+                         info['zone_id'] or 'All logged zones'))
     write_row(sources,2,('Scope', info['scope'],None,None, 'The timeline is ordered A then B, not real elapsed raid time.'))
     write_row(sources,3,('Observed zone labels', ' / '.join(info['names']),None,None,
-                         'Whole-report WCL activity % is withheld for a scoped merge.'))
-    write_row(sources,4,('Team','Report ID','Report title','Report zone ID','Report start UTC','Warcraft Logs'))
+                         'Whole-report WCL activity % is withheld for a combined report.'))
+    write_row(sources,4,(label,'Report ID','Report title','Report zone ID','Report start UTC','Warcraft Logs'))
     for row,s in enumerate(info['sources'],5):
         write_row(sources,row,(s['team'],s['code'],s['title'],s['zone'],_date(s['start']),s['url']))
         sources.cell(row,6).hyperlink=s['url']
         paint(sources.cell(row,6),font='1155CC')
-    write_row(sources,8,('Combined fight ID','Team','Source fight ID','Encounter ID','Fight','Open original pull',
+    write_row(sources,8,('Combined fight ID',label,'Source fight ID','Encounter ID','Fight','Open original pull',
                          'Actual start UTC','Duration','Zone label','Outcome'))
     source = {s['team']:s for s in info['sources']}
     encounters = defaultdict(list)
@@ -29,7 +32,7 @@ def add_merge_sheets(book, info):
             encounters[f['encounter']].append(f)
         url = f"{source[f['source']]['url']}#fight={f['original_id']}"
         write_row(sources,row,(f['id'], f['source'],f['original_id'],f['encounter'] or None,f['name'],
-                                f"Open team {f['source']} fight {f['original_id']}",_date(f['absolute_start']),
+                                f"Open {label.lower()} {f['source']} fight {f['original_id']}",_date(f['absolute_start']),
                                 timedelta(milliseconds=f['duration']),f['zone'],
                                 ('Kill' if f['kill'] else 'Wipe') if f['encounter'] else 'Trash'))
         sources.cell(row,6).hyperlink=url
@@ -40,13 +43,13 @@ def add_merge_sheets(book, info):
 
     match=book.create_sheet('Raid match')
     write_row(match,1,('Encounter matching', 'Stable Warcraft Logs encounter IDs; A and B pulls are not collapsed.'))
-    write_row(match,2,('Totals','Distinct bosses killed by either team ≠ number of kills across both teams.'))
-    write_row(match,4,('Encounter ID','Boss','Team A pulls','Team A kills','Team B pulls','Team B kills','Status'))
+    write_row(match,2,('Totals',f'Distinct bosses killed ≠ number of kills across both {label.lower()}s.'))
+    write_row(match,4,('Encounter ID','Boss',f'{label} A pulls',f'{label} A kills',f'{label} B pulls',f'{label} B kills','Status'))
     sums=[0,0,0,0]
     for row,(key,items) in enumerate(sorted(encounters.items()),5):
         groups=[[f for f in items if f['source']==name] for name in 'AB']
         values=[len(groups[0]), sum(bool(f['kill']) for f in groups[0]),len(groups[1]),sum(bool(f['kill']) for f in groups[1])]
-        status='Both pulled' if all(groups) else 'Only Team A' if groups[0] else 'Only Team B'
+        status='Both pulled' if all(groups) else f'Only {label} A' if groups[0] else f'Only {label} B'
         write_row(match,row,(key,items[0]['name'],*values,status))
         for i,v in enumerate(values):
             sums[i]+=v

@@ -825,11 +825,15 @@ def shadow(sheet, report, fight, threshold):
 
 
 def timeline(sheet, report, comparison, zone):
-    short = ZONE_ALIASES.get(zone.casefold()) if is_tbc(getattr(report, "profile", TBC)) else None
+    same_team = (report.raw.get('merge') or {}).get('same_team', False)
+    scoped = report.raw.get('zone_scope')
+    speedrun = is_tbc(getattr(report, "profile", TBC)) and not (same_team or scoped)
+    short = ZONE_ALIASES.get(zone.casefold())
     metadata(sheet, report, 8, 2)
-    write_row(sheet, 2, ("Speedrun zone" if is_tbc(getattr(report, "profile", TBC)) else "Timeline scope",
-                         zone if is_tbc(getattr(report, "profile", TBC)) else
-                         f"{report.raw['merge']['scope']}; A then B (not wall clock)" if report.raw.get("merge") else "All logged zones"), 2)
+    write_row(sheet, 2, ("Speedrun zone" if speedrun else "Timeline scope",
+                         zone if speedrun else
+                         f"{report.raw['merge']['scope']}; A then B (not wall clock)" if report.raw.get("merge")
+                         else f"Zone {scoped}" if scoped else "All logged zones"), 2)
     paint(sheet["C2"], CONTROL_FILL)
     write_row(sheet, 3, ("First log", report.url), 2)
     write_row(sheet, 4, ("Second log", comparison.url if comparison else "Pass --compare REPORT to add a second timeline."), 2)
@@ -843,7 +847,8 @@ def timeline(sheet, report, comparison, zone):
         if current is None:
             continue
         zones = raid_zones(current)
-        if not is_tbc(getattr(current, "profile", TBC)):
+        if (not is_tbc(getattr(current, "profile", TBC)) or current.raw.get('zone_scope') is not None
+                or (current.raw.get('merge') or {}).get('same_team')):
             fights = current.fights
         else:
             fights = [f for f in current.fights if zones[f.id] == short] if short else [
@@ -947,7 +952,8 @@ def build_cla(report, config, comparison=None):
             listing(gear, report, fight)
             color_player_column(gear, 2, 5, gear.max_row,
                                 {report.actor(who): report.classes[who] for who in report.players})
-            enchant_effects(workbook.create_sheet(f"enchant effects {team}", 5 if team == "A" else 6), report, fight)
+            if is_forever(report.profile):
+                enchant_effects(workbook.create_sheet(f"enchant effects {team}", 5 if team == "A" else 6), report, fight)
     else:
         fight = select_fight(report, config["gear_fight_id"])
         listing(sheets["gear listing"], report, fight)

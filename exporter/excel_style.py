@@ -59,14 +59,18 @@ def report_header(sheet, report, *, end_column=1):
     def caption(title, start):
         return f"{title} | {start:%a, %Y-%m-%d %H:%M} UTC"
 
-    if sources := (report.raw.get("merge") or {}).get("sources"):
+    merge = report.raw.get("merge") or {}
+    if sources := merge.get("sources"):
+        label = "Log" if merge.get("same_team") else "Team"
         text = "\n".join(
-            f"Team {source['team']}: " + caption(source.get("title") or source["code"],
+            f"{label} {source['team']}: " + caption(source.get("title") or source["code"],
                                                  datetime.fromtimestamp(source["start"] / 1000, UTC))
             for source in sources
         )
     else:
         text = caption(report.meta.get("title") or report.zone, report.date)
+        if (zone := report.raw.get("zone_scope")) is not None:
+            text += f" | Zone {zone}"
     if end_column > 1:
         sheet.merge_cells(start_row=2, start_column=1, end_row=2, end_column=end_column)
     cell = put(sheet, 2, 1, text)
