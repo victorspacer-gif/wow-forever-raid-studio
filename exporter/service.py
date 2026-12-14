@@ -4,7 +4,7 @@ from pathlib import Path
 
 from main import export, load_config
 from report_data import Report
-from report_merge import MAX_MERGE_REPORTS, merge_raid_nights, merge_reports, report_zones, scope_report, shared_raids
+from report_merge import MAX_MERGE_REPORTS, merge_raid_nights, merge_reports, report_zones, scope_report, shared_raid_zones, shared_raids
 from wcl_client import FETCH_ALIASES, ReportRef, WCLError, read_cache, write_cache
 from wcl_v1 import LegacyWCLClient, normalize_index
 
@@ -106,14 +106,15 @@ def inspect_single(req, progress=lambda _:None):
 def inspect_pair(req,progress=lambda _:None, *, same_team=False):
     if not req.second:
         raise ValueError('Enter two report URLs or IDs.')
-    if req.additional:
-        raise ValueError("Additional reports are available only in Same team (all fights) mode.")
-    a,b=(_peek(req,r,progress) for r in req.sources)
-    matches=shared_raids(a,b,same_team=same_team)
+    if req.additional and not same_team:
+        raise ValueError('Additional reports are available only in same-team modes.')
+    reports = tuple(_peek(req,ref,progress) for ref in req.sources)
+    matches = shared_raid_zones(reports) if same_team else shared_raids(*reports)
     if not matches:
         detail = 'fights' if same_team else 'boss pulls'
-        raise ValueError(f'No matching numeric fight-zone ID with {detail} in both reports.')
-    return matches, (_descriptor(a), _descriptor(b))
+        scope = 'both reports' if len(reports) == 2 else 'all reports'
+        raise ValueError(f'No matching numeric fight-zone ID with {detail} in {scope}.')
+    return matches, tuple(map(_descriptor, reports))
 
 
 def generate(req, raid_id=None, progress=lambda _:None, *, common_bosses_only=False, same_team=False):
@@ -123,13 +124,13 @@ def generate(req, raid_id=None, progress=lambda _:None, *, common_bosses_only=Fa
         raise ValueError('Same-team mode needs two reports.')
     if common_bosses_only and (same_team or not req.second):
         raise ValueError('Shared bosses only is available in the two-team comparison.')
-    if req.additional and (not same_team or raid_id is not None):
-        raise ValueError('Additional reports are available only in Same team (all fights) mode.')
+    if req.additional and not same_team:
+        raise ValueError('Additional reports are available only in same-team modes.')
     if req.second and raid_id is None and not same_team:
         raise ValueError('Match the reports and select a raid zone first.')
     if req.additional:
         progress(f'Loading {len(req.sources)} same-team reports…')
-        data = merge_raid_nights(tuple(_load(req, source, progress) for source in req.sources))
+        data = merge_raid_nights(tuple(_load(req, source, progress) for source in req.sources), raid_id)
     else:
         data = _load(req, req.first, progress)
     if req.second and not req.additional:
@@ -141,14 +142,15 @@ def generate(req, raid_id=None, progress=lambda _:None, *, common_bosses_only=Fa
         else:
             progress(f'Combining raid zone {raid_id} ({scope}); reconciling fight and actor IDs…')
         data=merge_reports(data,second,raid_id,common_bosses_only=common_bosses_only,same_team=same_team)
-        if overlaps := data['merge'].get('overlaps'):
-            progress(f'Omitted {len(overlaps)} duplicate fight recording(s). See Overlap decisions in both workbooks.')
-        if warnings := data['merge'].get('overlap_warnings'):
-            progress(f'Kept {len(warnings)} ambiguous overlap(s). See Overlap review in both workbooks.')
         del second
-    elif raid_id is not None:
+    elif not req.second and raid_id is not None:
         progress(f'Keeping only fights in zone {raid_id}…')
         data=scope_report(data, raid_id)
+    merge = data.get('merge') or {}
+    if overlaps := merge.get('overlaps'):
+        progress(f'Omitted {len(overlaps)} duplicate fight recording(s). See Overlap decisions in both workbooks.')
+    if warnings := merge.get('overlap_warnings'):
+        progress(f'Flagged {len(warnings)} ambiguous overlap(s). See Overlap review in both workbooks.')
     config=load_config(None)
     progress('Building CLA and RPB workbooks…')
     report=Report(data,config)

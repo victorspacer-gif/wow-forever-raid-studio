@@ -325,14 +325,92 @@ class ZoneExportTests(unittest.TestCase):
         with self.assertRaisesRegex(WCLError, 'different Warcraft Logs host'):
             service.generate(req, same_team=True)
 
+    def test_split_night_three_sources_keep_best_copy_and_unique_pulls(self):
+        a,b,c = (fixture(letter*16, 'Alpha') for letter in 'ABC')
+        for index, raw in enumerate((a,b,c)):
+            primary, outside, trash = raw['metadata']['fights']
+            primary['endTime'] -= (2-index)*1200
+            raw['metadata']['fights'].append(dict(primary,id=4,encounterID=90+index,
+                startTime=40000 + index*6000,endTime=45000 + index*6000))
+            if index == 2:
+                outside['gameZone'] = dict(id=8700,name='Only third')
+            self.cache(raw)
+        req = service.make_request('B'*16, 'C'*16, '', True, False, self.root, self.root/'out',
+                                   additional_reports=('A'*16,))
+        zone, = service.inspect_pair(req, same_team=True)[0]
+        self.assertEqual((zone.id, zone.fights), (2981,(3,3,3)))
+        for path in service.generate(req, zone.id, same_team=True):
+            book = load_workbook(path)
+            self.addCleanup(book.close)
+            sources = book['Merge sources']
+            self.assertEqual([sources[f'B{row}'].value for row in range(5,8)], [x*16 for x in 'ABC'])
+            self.assertCountEqual([f.value for f in sources['D'][9:] if f.value], [77,90,91,92])
+            audit = book['Overlap decisions']
+            boss = [(row[1].hyperlink.target, row[2].hyperlink.target) for row in audit.iter_rows(min_row=3)
+                    if row[1].hyperlink.target.endswith('#fight=1')]
+            self.assertEqual(len(boss), 2)
+            self.assertTrue(all(kept.endswith('/'+'C'*16+'#fight=1') for kept,_ in boss))
+            self.assertEqual({omitted.split('/')[-1] for _,omitted in boss}, {x*16+'#fight=1' for x in 'AB'})
+
+    def test_split_night_review_links_ambiguous_recordings_from_later_sources(self):
+        a,b,c = (fixture(letter*16, 'Alpha', start=90000 if letter=='A' else 140000) for letter in 'ABC')
+        for raw, name in ((b,'Beta'),(c,'Gamma')):
+            raw['metadata']['masterData']['actors'][0]['name'] = name
+            raw['metadata']['fights'][0]['friendlyPlayers'] = [1]
+        for raw in (a,b,c):
+            self.cache(raw)
+        req = service.make_request('A'*16,'B'*16,'',True,False,self.root,self.root/'out',additional_reports=('C'*16,))
+        for path in service.generate(req,2981,same_team=True):
+            book = load_workbook(path)
+            self.addCleanup(book.close)
+            review = book['Overlap review']
+            self.assertTrue(review['B3'].hyperlink.target.endswith('/'+'B'*16+'#fight=1'))
+            self.assertTrue(review['C3'].hyperlink.target.endswith('/'+'C'*16+'#fight=1'))
+
+    def test_split_night_does_not_collapse_distinct_attempts_through_a_bridge(self):
+        from report_merge import merge_raid_nights
+        a,b,c = (fixture(letter*16, 'Alpha') for letter in 'ABC')
+        a['metadata']['fights'][0].update(startTime=8000,endTime=15000)
+        b['metadata']['fights'][0].update(startTime=10500,endTime=16700)
+        c['metadata']['fights'][0].update(startTime=14500,endTime=18500)
+        result = merge_raid_nights([a,b,c],2981)['merge']
+        self.assertEqual(sum(row['encounter'] == 77 for row in result['fights']), 2)
+        from merge_workbook import add_merge_sheets
+        book = Workbook()
+        self.addCleanup(book.close)
+        add_merge_sheets(book, result)
+        review = book['Overlap review']
+        self.assertTrue(review['B3'].hyperlink.target.endswith('/'+'B'*16+'#fight=1'))
+        self.assertTrue(review['C3'].hyperlink.target.endswith('/'+'C'*16+'#fight=1'))
+        self.assertIn('Omitted', {review['E3'].value,review['F3'].value})
+
+    def test_split_night_refuses_synthetic_report_sources(self):
+        from report_merge import merge_raid_nights
+        a,b,c = (fixture(letter*16,'Alpha',start=100000+i*86400000) for i,letter in enumerate('ABC'))
+        synthetic = merge_reports(a,b,2981,same_team=True)
+        with self.assertRaisesRegex(ValueError, 'original Warcraft Logs reports'):
+            merge_raid_nights([synthetic,b,c],2981)
+
+    def test_split_night_requires_selected_zone_in_every_report(self):
+        a,b,c = (fixture(letter*16, 'Alpha', zone=zone) for letter,zone in zip('ABC',(2981,2981,7000)))
+        for raw in (a,b,c):
+            raw['metadata']['fights'] = raw['metadata']['fights'][:1]
+            self.cache(raw)
+        req = service.make_request('A'*16, 'B'*16, '', True, False, self.root, self.root/'out',
+                                   additional_reports=('C'*16,))
+        with self.assertRaisesRegex(ValueError, 'in all reports'):
+            service.inspect_pair(req, same_team=True)
+        with self.assertRaisesRegex(ValueError, 'in all logs'):
+            service.generate(req, 2981, same_team=True)
+
     def test_extra_reports_reject_duplicates_and_two_report_modes(self):
         ids = ('A'*16, 'B'*16, 'C'*16)
         args = (*ids[:2], '', True, False, self.root, self.root / 'out')
         with self.assertRaisesRegex(ValueError, 'different report IDs'):
             service.make_request(*args, additional_reports=(ids[0],))
         req = service.make_request(*args, additional_reports=(ids[2],))
-        for scope, same_team in ((2981, True), (2981, False), (None, False)):
-            with self.subTest(scope=scope, same_team=same_team), self.assertRaisesRegex(ValueError, 'all fights'):
+        for scope, same_team in ((2981, False), (None, False)):
+            with self.subTest(scope=scope, same_team=same_team), self.assertRaisesRegex(ValueError, 'same-team'):
                 service.generate(req, scope, same_team=same_team)
 
     def test_split_night_refuses_shared_name_without_shared_numeric_zone(self):

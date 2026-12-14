@@ -87,6 +87,12 @@ def shared_raids(left, right, *, same_team=False):
     return _zone_choices([_by_zone(m) for m in meta], require_bosses=not same_team)
 
 
+def shared_raid_zones(reports):
+    for other in reports[1:]:
+        _validate_pair(reports[0], other, same_team=True)
+    return _zone_choices([_by_zone(raw['metadata']) for raw in reports])
+
+
 def _fight_event_id(event, by_id, fights, starts, prefix_ends):
     stamp = event['timestamp']
     original = event.get('fight') or event.get('fightID')
@@ -228,72 +234,95 @@ def _require_disjoint(meta, selected):
 
 
 def _split_night_duplicates(meta, selected, keys):
-    """Pair duplicates one-to-one using source timestamps, not synthetic ones."""
-    def candidates(report, fights):
-        groups = defaultdict(list)
-        for f in fights:
-            key = encounter(f) or f['name'].strip().casefold()
-            start, end = (report['startTime'] + f[k] for k in ('startTime', 'endTime'))
-            groups[key].append((f, start, end))
-        return groups
-
-    groups_a, groups_b = (candidates(m, rows) for m, rows in zip(meta, selected))
-    def roster(fight, source):
-        return {keys[source][who] for who in fight.get('friendlyPlayers') or () if who in keys[source]}
-
-    pairs, ambiguous = [], []
-    for key in groups_a.keys() & groups_b.keys():
-        for a, a0, a1 in groups_a[key]:
-            for b, b0, b1 in groups_b[key]:
-                lengths = a1-a0, b1-b0
-                overlap = min(a1, b1) - max(a0, b0)
-                if overlap <= 0:
-                    continue
-                if 2 * overlap < min(lengths):
-                    continue  # Brief collisions may be separate attempts at the same boss.
-                pa, pb = roster(a, 0), roster(b, 1)
-                shared = len(pa & pb)
-                corroborated = shared > 0 and 2 * shared >= min(len(pa), len(pb))
-                trash_supported = (5 * overlap >= 4 * max(lengths) or
-                                   (5 * overlap >= 4 * min(lengths) and min(abs(a0-b0), abs(a1-b1)) <= 1000))
-                if not corroborated or (not encounter(a) and not trash_supported):
-                    reason = ('Insufficient shared players on these pulls' if not corroborated else
-                              'Trash windows do not align closely enough')
-                    ambiguous.append(dict(name=a['name'], a=a['id'], b=b['id'], reason=reason))
-                    continue
-                pairs.append((-(overlap / max(lengths)), -overlap, abs(a0-b0) + abs(a1-b1),
-                              a['id'], b['id'], a, b, lengths))
-
-    used = [set(), set()]
-    dropped = [set(), set()]
-    decisions = []
+    """Each duplicate cluster contains at most one pull per source and only direct matches."""
+    groups = defaultdict(list)
+    records = {}
     totals = tuple(map(len, selected))
-    for _, _, _, aid, bid, a, b, lengths in sorted(pairs, key=lambda p: p[:5]):
-        if aid in used[0] or bid in used[1]:
+    for index, (report, fights) in enumerate(zip(meta, selected)):
+        for fight in fights:
+            key = encounter(fight) or fight['name'].strip().casefold()
+            start, end = (report['startTime'] + fight[k] for k in ('startTime', 'endTime'))
+            identity = index, fight['id']
+            roster = {keys[index][who] for who in fight.get('friendlyPlayers') or () if who in keys[index]}
+            records[identity] = (fight, start, end, roster)
+            groups[key].append(identity)
+
+    edges, confirmed, ambiguous = [], set(), {}
+    for identities in groups.values():
+        by_start = sorted(identities, key=lambda node: (records[node][1], node))
+        for i, first in enumerate(by_start):
+            a, a0, a1, pa = records[first]
+            for j in range(i + 1, len(by_start)):
+                second = by_start[j]
+                b, b0, b1, pb = records[second]
+                if b0 >= a1:
+                    break
+                if first[0] == second[0]:
+                    continue
+                x, y = sorted((first, second))
+                short, long = sorted((a1-a0, b1-b0))
+                overlap = min(a1,b1) - b0
+                if 2 * overlap < short:
+                    continue  # Brief collisions may be separate attempts at the same boss.
+                shared = len(pa & pb)
+                if not shared or 2 * shared < min(len(pa), len(pb)):
+                    ambiguous[x,y] = 'Insufficient shared players on these pulls'
+                elif not encounter(a) and not (5*overlap >= 4*long or
+                       (5*overlap >= 4*short and min(b0-a0, abs(a1-b1)) <= 1000)):
+                    ambiguous[x,y] = 'Trash windows do not align closely enough'
+                else:
+                    confirmed.add((x,y))
+                    edges.append((-overlap/long, -overlap, b0-a0+abs(a1-b1), x, y))
+
+    cluster = {}
+    for _, _, _, x, y in sorted(edges):
+        left, right = cluster.get(x, {x}), cluster.get(y, {y})
+        if left is right:
             continue
-        used[0].add(aid)
-        used[1].add(bid)
-        if abs(lengths[0]-lengths[1]) > 1000:
-            keep, reason = int(lengths[1] > lengths[0]), 'More fight coverage'
-        elif bool(a.get('kill')) != bool(b.get('kill')):
-            keep, reason = int(bool(b.get('kill'))), 'Recorded a kill with comparable coverage'
-        elif totals[0] != totals[1]:
-            keep, reason = int(totals[1] > totals[0]), 'More fights in the selected zone'
-        elif lengths[0] != lengths[1]:
-            keep, reason = int(lengths[1] > lengths[0]), 'More fight coverage'
-        else:
-            keep, reason = 0, 'Equivalent coverage; Log A breaks the tie'
-        discard = 1 - keep
-        pair = a, b
-        dropped[discard].add(pair[discard]['id'])
-        decisions.append(dict(name=pair[keep]['name'], kept_source='AB'[keep], kept_id=pair[keep]['id'],
-                              dropped_source='AB'[discard], dropped_id=pair[discard]['id'], reason=reason,
-                              kept_duration=lengths[keep], dropped_duration=lengths[discard],
-                              start=meta[keep]['startTime'] + pair[keep]['startTime']))
-    decisions.sort(key=lambda row: (row['start'], row['kept_source'], row['kept_id']))
-    retained = [[f for f in rows if f['id'] not in excluded] for rows, excluded in zip(selected, dropped)]
-    warnings = [row for row in ambiguous if row['a'] not in dropped[0] and row['b'] not in dropped[1]]
-    return retained, decisions, sorted(warnings, key=lambda row: (row['a'], row['b']))
+        if not {i for i,_ in left}.isdisjoint(i for i,_ in right) or not all(
+                tuple(sorted((a,b))) in confirmed for a in left for b in right):
+            ambiguous[x,y] = 'Another recording matched but the proposed group was not unambiguous'
+            continue
+        merged = left | right
+        for node in merged:
+            cluster[node] = merged
+
+    def duration(node):
+        return records[node][2] - records[node][1]
+
+    dropped, decisions = set(), []
+    for node, members in cluster.items():
+        if node != min(members):
+            continue
+        longest = max(map(duration,members))
+        comparable = [node for node in members if duration(node) >= longest - 1000]
+        keep = min(comparable, key=lambda node: (-bool(records[node][0].get('kill')),
+                                                 -totals[node[0]], -duration(node), node))
+        for omit in sorted(members - {keep}):
+            dropped.add(omit)
+            k, o = records[keep][0], records[omit][0]
+            if omit not in comparable:
+                reason = 'More fight coverage'
+            elif bool(k.get('kill')) != bool(o.get('kill')):
+                reason = 'Recorded a kill with comparable coverage'
+            elif totals[keep[0]] != totals[omit[0]]:
+                reason = 'More fights in the selected zone'
+            elif duration(keep) != duration(omit):
+                reason = 'More fight coverage'
+            else:
+                reason = f'Equivalent coverage; Log {ascii_uppercase[keep[0]]} breaks the tie'
+            decisions.append(dict(name=k['name'], kept_source=ascii_uppercase[keep[0]], kept_id=k['id'],
+                                  dropped_source=ascii_uppercase[omit[0]], dropped_id=o['id'], reason=reason,
+                                  kept_duration=duration(keep), dropped_duration=duration(omit),
+                                  start=records[keep][1]))
+    decisions.sort(key=lambda row: (row['start'], row['kept_source'], row['kept_id'],
+                                    row['dropped_source'], row['dropped_id']))
+    retained = [[f for f in rows if (index, f['id']) not in dropped] for index,rows in enumerate(selected)]
+    warnings = [dict(name=records[x][0]['name'], first_source=ascii_uppercase[x[0]], first_id=x[1],
+                     second_source=ascii_uppercase[y[0]], second_id=y[1], reason=reason,
+                     first_omitted=x in dropped, second_omitted=y in dropped)
+                for (x,y),reason in sorted(ambiguous.items())]
+    return retained, decisions, warnings
 
 
 def _same_team_scope(left, right, raid_id):
@@ -345,10 +374,14 @@ def merge_reports(left, right, raid_id=None, *, common_bosses_only=False, same_t
                            same_team=same_team, common_bosses_only=common_bosses_only, overlaps=overlaps, warnings=warnings)
 
 
-def merge_raid_nights(reports):
+def merge_raid_nights(reports, raid_id=None):
     """Combine original logs in UTC start order, without re-merging synthetic logs."""
     if not 3 <= len(reports) <= MAX_MERGE_REPORTS:
         raise ValueError(f'Choose 3 to {MAX_MERGE_REPORTS} reports for a multi-night merge.')
+    if raid_id is not None and (type(raid_id) is not int or raid_id <= 0):
+        raise ValueError('Select a positive numeric fight-zone ID.')
+    if any(raw.get('merge') for raw in reports):
+        raise ValueError('Choose original Warcraft Logs reports, not a previous combined result.')
     reports = sorted(reports, key=lambda raw: (raw['metadata']['startTime'], raw['metadata']['code']))
     meta = [raw['metadata'] for raw in reports]
     if len({m['code'] for m in meta}) != len(meta):
@@ -359,13 +392,18 @@ def merge_raid_nights(reports):
     selections = [[f for f in m['fights'] if f['endTime'] > f['startTime']] for m in meta]
     if not all(selections):
         raise ValueError('Each report needs at least one recorded fight.')
-    for i, j in combinations(range(len(reports)), 2):
-        try:
-            _require_disjoint((meta[i], meta[j]), (selections[i], selections[j]))
-        except ValueError as exc:
-            raise ValueError(f"Reports {meta[i]['code']} and {meta[j]['code']} overlap. "
-                             'Choose non-overlapping originals for a multi-night merge, '
-                             'or use Split-night for two overlapping logs in one zone.') from exc
+    if raid_id is not None:
+        selections = [_by_zone(m).get(raid_id, []) for m in meta]
+        if not all(selections):
+            raise ValueError('Select a numeric fight-zone ID with fights in all logs.')
+    else:
+        for i, j in combinations(range(len(reports)), 2):
+            try:
+                _require_disjoint((meta[i], meta[j]), (selections[i], selections[j]))
+            except ValueError as exc:
+                raise ValueError(f"Reports {meta[i]['code']} and {meta[j]['code']} overlap. "
+                                 'Choose non-overlapping originals for a multi-night merge, '
+                                 'or use Split-night for overlapping logs in one zone.') from exc
     keys = [_character_keys(m, rows, require_realm=version == 3) for m, rows in zip(meta, selections)]
     # A later night may share players through an intermediate night's roster.
     rosters = [set(group.values()) for group in keys]
@@ -379,7 +417,11 @@ def merge_raid_nights(reports):
         pending.difference_update(reached)
     names = sorted({f['gameZone']['name'] for rows in selections for f in rows
                     if (f.get('gameZone') or {}).get('name')}, key=lambda name: (name.casefold(), name))
-    return _assemble_merge(reports, selections, keys, names, version, None, same_team=True)
+    overlaps, warnings = [], []
+    if raid_id is not None:
+        selections, overlaps, warnings = _split_night_duplicates(meta, selections, keys)
+    return _assemble_merge(reports, selections, keys, names, version, raid_id, same_team=True,
+                           overlaps=overlaps, warnings=warnings)
 
 
 def _assemble_merge(pair, selections, keys, names, version, raid_id, *, same_team,

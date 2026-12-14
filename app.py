@@ -219,8 +219,8 @@ class RaidStudio:
         self.match_button.grid(row=0,column=0,sticky='w')
         self.merge_button.grid(row=0,column=2,sticky='e')
         self.add_report_button=self._button(buttons,'+ Add report',self._add_report,BLUE)
-        self.add_report_button.grid(row=0,column=0,sticky='w')
-        self.extra_notice=self._label(buttons,'Extra reports are kept for Same team (all fights) and not included in this mode.',
+        self.add_report_button.grid(row=0,column=1,sticky='w',padx=(12,0))
+        self.extra_notice=self._label(buttons,'Extra reports are kept for the same-team modes and not included in this mode.',
                                      color=ORANGE,font=SMALL)
         self.extra_notice.grid(row=1,column=0,columnspan=3,sticky='w',pady=(4,0))
         self.common_bosses_button=tk.Checkbutton(
@@ -239,12 +239,17 @@ class RaidStudio:
         self.extra_canvas.bind('<Configure>',lambda event:self.extra_canvas.itemconfigure(window,width=event.width))
         self.extra_rows.bind('<Configure>',self._size_extra_list)
         self.match_card=grid=tk.Frame(self.merge_tab,bg=PANEL,highlightthickness=1,highlightbackground=BORDER)
+        grid.pack(fill='both',expand=True)
         self._label(grid,'SHARED RAID ZONES',font=BOLD,color=TEAL).pack(fill='x',padx=12,pady=(5,3))
+        detail=self._label(grid,textvariable=self.match_detail,font=SMALL,color=MUTED,wraplength=880,justify='left')
+        detail.pack(side='bottom',fill='x',padx=12,pady=(1,6))
+        detail.bind('<Configure>',lambda event:detail.configure(wraplength=max(1,event.width-4)))
         cols={'zone':('Matching raid / zone names',325),'id':('Fight-zone ID',109),'a':('A boss pulls',91),
-              'b':('B boss pulls',91),'enc':('Shared bosses',125)}
+              'b':('B boss pulls',91),'enc':('Shared bosses',125),'pulls':('Total boss pulls',124)}
         table_wrap=tk.Frame(grid,bg=PANEL)
         table_wrap.pack(fill='both',expand=True,padx=12,pady=(0,3))
-        self.table=ttk.Treeview(table_wrap,show='headings',columns=tuple(cols),height=3,selectmode='browse')
+        self.table=ttk.Treeview(table_wrap,show='headings',columns=tuple(cols),displaycolumns=('zone','id','a','b','enc'),
+                               height=3,selectmode='browse')
         for key,(title,width) in cols.items():
             self.table.heading(key,text=title)
             self.table.column(key,width=width,anchor='w' if key=='zone' else 'center',stretch=key=='zone')
@@ -253,13 +258,10 @@ class RaidStudio:
         scrollbar.pack(side='right',fill='y')
         self.table.pack(side='left',fill='both',expand=True)
         self.table.bind('<<TreeviewSelect>>',self._select)
-        self._label(grid,textvariable=self.match_detail,font=SMALL,color=MUTED,wraplength=880,justify='left').pack(fill='x',padx=12,pady=(1,6))
-        self.all_fights_card=self._card(self.merge_tab,'ALL FIGHTS FROM SAME-TEAM REPORTS',
-            f'Combine up to {MAX_MERGE_REPORTS} complementary logs across all zones. Do not use multiple recordings of the same pulls. No zone lookup is needed.')
-        self.all_fights_card.pack_forget()
 
     def _size_extra_list(self,event):
-        self.extra_canvas.configure(height=min(event.height,120),scrollregion=(0,0,event.width,event.height))
+        # Leave room for zone rows and the per-report totals at the minimum window height.
+        self.extra_canvas.configure(height=min(event.height,72),scrollregion=(0,0,event.width,event.height))
 
     def _show_extra_row(self,row):
         canvas=self.extra_canvas
@@ -273,7 +275,7 @@ class RaidStudio:
 
     def _add_report(self):
         index=len(self.extra_reports)+2
-        if self.merge_mode.get()!=ALL_FIGHTS or index>=MAX_MERGE_REPORTS:
+        if self.merge_mode.get()==INDEPENDENT or index>=MAX_MERGE_REPORTS:
             return
         var=tk.StringVar(self.root)
         entry=self._field(self.extra_rows,f'Report {ascii_uppercase[index]}',var,
@@ -282,7 +284,8 @@ class RaidStudio:
         for widget in row.winfo_children():
             widget.bind('<FocusIn>',lambda _:self._show_extra_row(row))
         self.extra_reports.append((var,entry))
-        self._select()
+        var.trace_add('write',self._clear_match)
+        self._clear_match()
         self.root.update_idletasks()
         self.extra_canvas.yview_moveto(1)
         entry.focus_set()
@@ -292,7 +295,7 @@ class RaidStudio:
         entry.master.destroy()
         for index,(_,field) in enumerate(self.extra_reports,2):
             field.master.winfo_children()[0].configure(text=f'Report {ascii_uppercase[index]}')
-        self._select()
+        self._clear_match()
 
     def _toggle_key(self):
         masked=bool(self.key_entry.cget('show'))
@@ -334,8 +337,8 @@ class RaidStudio:
         if self.lookup_status=='match':
             self._state('Shared-zone choices cleared.')
         self.matches=[]
-        for iid in self.table.get_children():
-            self.table.delete(iid)
+        self.table.delete(*self.table.get_children())
+        self.table.configure(displaycolumns=('zone','id','a','b','enc'))
         self._select()
 
     def _selected_match(self):
@@ -347,32 +350,32 @@ class RaidStudio:
         independent=mode==INDEPENDENT
         if independent:
             self.common_bosses_button.grid()
+            self.add_report_button.grid_remove()
         else:
             self.common_bosses_button.grid_remove()
-        if mode==ALL_FIGHTS:
-            self.match_button.grid_remove()
-            self.extra_notice.grid_remove()
             self.add_report_button.grid()
             self.add_report_button.configure(state='disabled' if len(self.extra_reports)+2>=MAX_MERGE_REPORTS else 'normal')
-            if self.extra_reports:
-                self.extra_list.pack(fill='x',padx=(0,12),pady=(0,4))
-            else:
-                self.extra_list.pack_forget()
-            self.match_card.pack_forget()
-            self.all_fights_card.pack(fill='x',pady=(0,9),ipadx=6,ipady=5)
-            ready=self.first_merge.get().strip() and self.second_merge.get().strip()
-            self.merge_button.configure(state='normal' if not self.busy and ready else 'disabled')
-            return
-        self.match_button.grid()
-        self.add_report_button.grid_remove()
-        self.extra_list.pack_forget()
-        if self.extra_reports:
+        if self.extra_reports and not independent:
+            self.extra_list.pack(fill='x',padx=(0,12),pady=(0,4))
+        else:
+            self.extra_list.pack_forget()
+        if independent and self.extra_reports:
             self.extra_notice.grid()
         else:
             self.extra_notice.grid_remove()
-        self.all_fights_card.pack_forget()
-        self.match_card.pack(fill='both',expand=True)
+
         selected=self._selected_match()
+        counts=''
+        if selected and len(selected.fights)>2:
+            per_report=' · '.join(f'{label} {fights}/{pulls}' for label,fights,pulls in
+                                  zip(ascii_uppercase,selected.fights,selected.pulls))
+            counts=f'Fights/boss pulls by report: {per_report}. '
+        if mode==ALL_FIGHTS:
+            ready=self.first_merge.get().strip() and self.second_merge.get().strip()
+            self.merge_button.configure(state='normal' if not self.busy and ready else 'disabled')
+            self.match_detail.set(counts+'Lookup is optional and does not limit the export: all fights are included. '
+                                  'Use Split-night for overlapping recordings.')
+            return
         reduced=independent and self.common_bosses_only.get()
         scope_valid=selected and (not reduced or selected.common_encounters)
         self.merge_button.configure(state='normal' if not self.busy and scope_valid else 'disabled')
@@ -381,14 +384,16 @@ class RaidStudio:
             self.match_detail.set(f'Reduced scope: {count} shared boss encounter(s). Keeps all their pulls; excludes trash and other bosses.' if count else
                                   'No shared boss encounters. Uncheck Shared bosses only to export the full selected zone.')
         elif selected and not independent:
-            self.match_detail.set(f'Log A: {selected.fights[0]} fights · Log B: {selected.fights[1]} fights before deduplication. '
-                                  'Keeps unique pulls and trash; matching recordings count once.')
+            self.match_detail.set((counts or f'Log A: {selected.fights[0]} fights · Log B: {selected.fights[1]} fights. ')+
+                                  'Counts are before deduplication; matching recordings count once.')
         elif selected:
             self.match_detail.set(f'Full selected zone: A {selected.fights[0]} fights + B {selected.fights[1]} fights, including trash and bosses found in only one report.')
         elif independent:
             self.match_detail.set('Look up zones shared by the two teams, then select a numeric fight-zone ID.')
         else:
-            self.match_detail.set('Look up the shared zone. Both logs can have different bosses; duplicate pulls count once.')
+            prompt='Select a zone shared by all reports.' if self.matches else 'Look up zones shared by all reports.'
+            self.match_detail.set(f'{prompt} '
+                                  'Logs can have different bosses; duplicate pulls count once.')
 
     def _request(self,merge):
         if merge and not self.second_merge.get().strip():
@@ -396,7 +401,7 @@ class RaidStudio:
         if not (self.cache.get().strip() and self.output.get().strip()):
             raise ValueError('Set both folders under the Folders tab.')
         additional=()
-        if merge and self.merge_mode.get()==ALL_FIGHTS:
+        if merge and self.merge_mode.get()!=INDEPENDENT:
             additional=tuple(text for var,_ in self.extra_reports if (text:=var.get().strip()))
         return make_request(self.first_merge.get() if merge else self.single.get(),
                             self.second_merge.get() if merge else '',self.key.get(),self.offline.get(),
@@ -426,7 +431,7 @@ class RaidStudio:
             self._launch('single_lookup',False)
 
     def _run_match(self):
-        if not self.busy and self.merge_mode.get()!=ALL_FIGHTS:
+        if not self.busy:
             self._clear_match()
             self._launch('match',True)
 
@@ -539,11 +544,17 @@ class RaidStudio:
         if not self.matches:
             self._state('No shared numeric fight-zone IDs found.',ORANGE,lookup='match')
             return
+        if len(self.matches[0].pulls)>2:
+            self.table.configure(displaycolumns=('zone','id','pulls','enc'))
         for m in self.matches:
-            self.table.insert('','end',iid=str(m.id),values=(' / '.join(m.names),m.id,*m.pulls,len(m.common_encounters)))
-        self.table.selection_set(str(self.matches[0].id))
+            self.table.insert('','end',iid=str(m.id),values=(' / '.join(m.names),m.id,*m.pulls[:2],
+                                                           len(m.common_encounters),sum(m.pulls)))
+        if self.merge_mode.get()!=SPLIT_NIGHT:
+            self.table.selection_set(str(self.matches[0].id))
         self._select()
-        self._state(f'{len(self.matches)} shared raid zone(s). Select a row, then generate the combined workbooks.',GREEN,lookup='match')
+        scope=('Lookup only; export includes all fights.' if self.merge_mode.get()==ALL_FIGHTS else
+               'Select a row, then generate the combined workbooks.')
+        self._state(f'{len(self.matches)} shared raid zone(s). {scope}',GREEN,lookup='match')
 
     def _close(self):
         if not self.busy or messagebox.askyesno('Exit Raid Studio','An export is running. Exit and stop it?',parent=self.root):

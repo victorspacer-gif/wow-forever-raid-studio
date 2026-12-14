@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from string import ascii_uppercase
 from tempfile import TemporaryDirectory
 from threading import Event
 import time
@@ -145,6 +146,49 @@ class UiTests(unittest.TestCase):
         self.wait_for_job()
         self.assert_merge_workbooks(2981,{77,88},4,'Log')
 
+    def test_split_night_looks_up_and_exports_the_zone_shared_by_three_logs(self):
+        studio=self.studio
+        first,second,third=(fixture(letter*16,'Alpha',start=start)
+                            for letter,start in zip('ABC',(100000,140000,140000)))
+        main,outside,_=third['metadata']['fights']
+        main['endTime']+=500
+        outside['gameZone']['id']=4567
+        third['metadata']['fights'].append(dict(main,id=4,encounterID=89,startTime=40000,endTime=45000))
+        self.set_merge_reports(first,second)
+        self.cache_report(third)
+        studio.merge_mode.set(app.SPLIT_NIGHT)
+        self.root.update()
+        self.assertTrue(studio.add_report_button.winfo_ismapped())
+        self.assertTrue(studio.match_button.winfo_ismapped())
+        studio.add_report_button.invoke()
+        studio.extra_reports[0][1].insert(0,third['metadata']['code'])
+        self.assertEqual(studio.merge_button.cget('state'),'disabled')
+        studio.match_button.invoke()
+        self.wait_for_job()
+        self.assertEqual(studio.table.get_children(),('2981',))
+        self.assertEqual(int(studio.table.set('2981','enc')),1)
+        self.assertEqual(int(studio.table.set('2981','pulls')),4)
+        self.assertEqual(studio.merge_button.cget('state'),'disabled')
+        studio.table.selection_set('2981')
+        self.root.update()
+        self.assertIn('C 3/2',studio.match_detail.get())
+        studio.merge_button.invoke()
+        self.wait_for_job()
+
+        self.assertEqual(len(studio.results),2)
+        for path in studio.results:
+            with self.subTest(workbook=path.name):
+                workbook=load_workbook(path)
+                self.addCleanup(workbook.close)
+                sources=workbook['Merge sources']
+                self.assertEqual(sources['C1'].value,2981)
+                self.assertEqual([cell.value for cell in sources['B'][4:7]],[letter*16 for letter in 'ABC'])
+                self.assertCountEqual([cell.value for cell in sources['D'][9:] if cell.value],[77,77,89])
+                retained=[cell.hyperlink.target for cell in sources['F'][9:] if cell.hyperlink]
+                self.assertTrue(any(link.endswith('/'+'C'*16+'#fight=4') for link in retained))
+                omitted=[cell.hyperlink.target for cell in workbook['Overlap decisions']['C'][2:]]
+                self.assertTrue(any(link.endswith('/'+'B'*16+'#fight=1') for link in omitted))
+
     def test_same_team_all_fights_exports_without_looking_up_a_zone(self):
         studio=self.studio
         a=fixture('AAAAAAAAAAAAAAAA','Alpha')
@@ -156,23 +200,38 @@ class UiTests(unittest.TestCase):
         self.assertEqual(studio.merge_button.cget('state'),'disabled')
         studio.second_merge.set('BBBBBBBBBBBBBBBB')
         self.root.update()
-        self.assertFalse(studio.match_button.winfo_ismapped())
-        self.assertFalse(studio.table.winfo_ismapped())
+        self.assertTrue(studio.match_button.winfo_ismapped())
         self.assertFalse(studio.common_bosses_button.winfo_ismapped())
         self.assertEqual(studio.merge_button.cget('state'),'normal')
         studio.merge_button.invoke()
         self.wait_for_job()
         self.assert_merge_workbooks('All logged zones',{77,78},6,'Log')
 
-    def test_extra_reports_are_removable_and_parked_with_a_notice_in_two_report_modes(self):
+    def test_same_team_all_fights_lookup_does_not_scope_either_workbook(self):
+        studio=self.studio
+        self.set_merge_reports(fixture('AAAAAAAAAAAAAAAA','Alpha'),
+                               fixture('BBBBBBBBBBBBBBBB','Alpha',start=140000))
+        studio.merge_mode.set(app.ALL_FIGHTS)
+        self.root.update()
+        self.assertTrue(studio.match_button.winfo_ismapped())
+        studio.match_button.invoke()
+        self.wait_for_job()
+        self.assertTrue(studio.table.winfo_ismapped())
+        self.assertCountEqual(studio.table.get_children(),('2981','1'))
+        studio.table.selection_set('2981')
+        self.root.update()
+        self.assertIn('all fights',studio.match_detail.get().lower())
+        studio.merge_button.invoke()
+        self.wait_for_job()
+        self.assert_merge_workbooks('All logged zones',{77,78},6,'Log')
+
+    def test_extra_reports_persist_across_same_team_modes_but_are_parked_in_independent_mode(self):
         studio=self.studio
         studio.tabs.select(studio.merge_tab)
         studio.first_merge.set('AAAAAAAAAAAAAAAA')
         studio.second_merge.set('BBBBBBBBBBBBBBBB')
         self.root.update()
-        add=next((w for w in self.widgets(studio.merge_tab)
-                  if isinstance(w,tk.Button) and w.cget('text')=='+ Add report'),None)
-        assert add is not None,'The merge tab should offer + Add report in all-fights mode'
+        add=studio.add_report_button
         self.assertFalse(add.winfo_ismapped())
         studio.merge_mode.set(app.ALL_FIGHTS)
         self.root.update()
@@ -182,16 +241,16 @@ class UiTests(unittest.TestCase):
         self.root.update()
         extra,=[w for w in self.visible_widgets(tk.Entry) if w not in primary]
         extra.insert(0,'CCCCCCCCCCCCCCCC')
-        for mode in (app.SPLIT_NIGHT,app.INDEPENDENT):
-            studio.merge_mode.set(mode)
-            self.root.update()
-            self.assertFalse(add.winfo_ismapped())
-            self.assertFalse(extra.winfo_ismapped())
-            self.assertTrue(studio.match_button.winfo_ismapped())
-            self.assertTrue(any('not included in this mode' in w.cget('text')
-                                for w in self.visible_widgets(tk.Label)))
-        studio.merge_mode.set(app.ALL_FIGHTS)
+        studio.merge_mode.set(app.INDEPENDENT)
         self.root.update()
+        self.assertFalse(add.winfo_ismapped())
+        self.assertFalse(extra.winfo_ismapped())
+        self.assertTrue(studio.match_button.winfo_ismapped())
+        self.assertTrue(any('not included in this mode' in w.cget('text')
+                            for w in self.visible_widgets(tk.Label)))
+        studio.merge_mode.set(app.SPLIT_NIGHT)
+        self.root.update()
+        self.assertTrue(add.winfo_ismapped())
         self.assertTrue(extra.winfo_ismapped())
         self.assertEqual(extra.get(),'CCCCCCCCCCCCCCCC')
         remove,=[w for w in self.visible_widgets(tk.Button) if w.cget('text')=='Remove']
@@ -215,6 +274,10 @@ class UiTests(unittest.TestCase):
         blank,extra=[w for w in self.visible_widgets(tk.Entry) if w not in primary]
         blank.insert(0,'  ')
         extra.insert(0,f'  {codes[2]}  ')
+        studio.match_button.invoke()
+        self.wait_for_job()
+        self.assertEqual(studio.table.get_children(),('1',))
+        self.assertEqual(int(studio.table.set('1','pulls')),3)
         studio.merge_button.invoke()
         self.wait_for_job()
 
@@ -244,10 +307,31 @@ class UiTests(unittest.TestCase):
         entries=[w for w in self.visible_widgets(tk.Entry) if w not in primary]
         self.assertEqual(len(entries)+len(primary),20)
         self.assertEqual(add.cget('state'),'disabled')
-        for button in (add,studio.merge_button):
-            self.assertTrue(button.winfo_ismapped())
-            self.assertLessEqual(button.winfo_rooty()+button.winfo_height(),
-                                 studio.merge_tab.winfo_rooty()+studio.merge_tab.winfo_height())
+        for mode in (app.ALL_FIGHTS,app.SPLIT_NIGHT):
+            with self.subTest(mode=mode):
+                studio.merge_mode.set(mode)
+                self.root.update()
+                self.assertEqual(add.cget('state'),'disabled')
+                for button in (add,studio.match_button,studio.merge_button):
+                    self.assertTrue(button.winfo_ismapped())
+                    self.assertLessEqual(button.winfo_rooty()+button.winfo_height(),
+                                         studio.merge_tab.winfo_rooty()+studio.merge_tab.winfo_height())
+
+        self.set_merge_reports(fixture('A'*16,'Alpha'),fixture('B'*16,'Alpha'))
+        for letter,entry in zip(ascii_uppercase[2:],entries):
+            self.cache_report(fixture(letter*16,'Alpha'))
+            entry.insert(0,letter*16)
+        studio.match_button.invoke()
+        self.wait_for_job()
+        studio.table.selection_set('2981')
+        studio.table.see('2981')
+        self.root.update()
+        self.assertIn('T 2/1',studio.match_detail.get())
+        box=studio.table.bbox('2981')
+        if not box:
+            self.fail('The selected shared zone should be visible at minimum window size')
+        _,y,_,height=box
+        self.assertLessEqual(y+height,studio.table.winfo_height())
 
         first,last=entries[0],entries[-1]
         self.assertLess(first.winfo_rooty(),studio.extra_canvas.winfo_rooty())
@@ -274,6 +358,10 @@ class UiTests(unittest.TestCase):
     def test_independent_teams_can_reduce_the_selected_zone_to_shared_bosses(self):
         studio=self.studio
         self.set_merge_reports(fixture('AAAAAAAAAAAAAAAA','Alpha'),fixture('BBBBBBBBBBBBBBBB','Beta'))
+        studio.merge_mode.set(app.SPLIT_NIGHT)
+        studio.add_report_button.invoke()
+        studio.extra_reports[0][1].insert(0,'not a report ID')
+        studio.merge_mode.set(app.INDEPENDENT)
         self.root.update()
         self.assertTrue(studio.common_bosses_button.winfo_ismapped())
         self.assertFalse(studio.common_bosses_only.get())
@@ -369,5 +457,56 @@ class UiTests(unittest.TestCase):
             self.assertEqual(studio.table.get_children(),())
             self.assertEqual(studio.merge_button.cget('state'),'disabled')
             self.assertNotIn('Select a row',studio.status.get())
+
+    def test_extra_report_edits_additions_and_removals_clear_completed_lookups(self):
+        studio=self.studio
+        self.set_merge_reports(fixture('A'*16,'Alpha'),fixture('B'*16,'Alpha'))
+        self.cache_report(fixture('C'*16,'Alpha'))
+        studio.merge_mode.set(app.SPLIT_NIGHT)
+        studio.add_report_button.invoke()
+        _,entry=studio.extra_reports[0]
+        remove=next(w for w in entry.master.winfo_children() if isinstance(w,tk.Button))
+
+        for label,mutate in (('edit',lambda:entry.insert(0,'C'*16)),
+                             ('add blank row',studio.add_report_button.invoke),('remove',remove.invoke)):
+            with self.subTest(action=label):
+                studio.match_button.invoke()
+                self.wait_for_job()
+                studio.table.selection_set('2981')
+                self.root.update()
+                self.assertEqual(studio.merge_button.cget('state'),'normal')
+                mutate()
+                self.assertEqual(studio.table.get_children(),())
+                self.assertEqual(studio.merge_button.cget('state'),'disabled')
+
+    def test_extra_report_edit_discards_in_flight_lookup_even_if_reverted(self):
+        studio=self.studio
+        studio.tabs.select(studio.merge_tab)
+        studio.first_merge.set('A'*16)
+        studio.second_merge.set('B'*16)
+        studio.merge_mode.set(app.ALL_FIGHTS)
+        studio.add_report_button.invoke()
+        var,_=studio.extra_reports[0]
+        var.set('C'*16)
+        ready,release=Event(),Event()
+        zone=RaidMatch(2981,('Hyjal Summit',),(3,2,1),(7,4,2),((77,),(77,),(77,)))
+
+        def inspect(*_,**__):
+            ready.set()
+            release.wait(5)
+            return [zone],()
+
+        with patch('app.inspect_pair',side_effect=inspect):
+            studio.match_button.invoke()
+            try:
+                self.assertTrue(ready.wait(5))
+                var.set('D'*16)
+                var.set('C'*16)
+            finally:
+                release.set()
+            self.wait_for_job()
+        self.assertEqual(studio.table.get_children(),())
+        self.assertIn('Lookup discarded',studio.status.get())
+        self.assertEqual(studio.merge_button.cget('state'),'normal')
 
 if __name__=='__main__':unittest.main()

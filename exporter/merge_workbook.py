@@ -81,13 +81,14 @@ def add_merge_sheets(book, info):
 
     if warnings := info.get('overlap_warnings'):
         review = book.create_sheet('Overlap review')
-        write_row(review,1,('Ambiguous overlaps', 'Both recordings were retained; their timestamps alone did not establish duplicates.'))
-        write_row(review,2,('Fight','Log A','Log B','Why both were kept'))
+        write_row(review,1,('Ambiguous overlaps', 'These pairs were not linked as duplicates. A recording may be omitted for a separate confirmed match.'))
+        write_row(review,2,('Fight','First recording','Second recording','Why not matched','First status','Second status'))
         for row, decision in enumerate(warnings,3):
-            write_row(review,row,(decision['name'],None,None,decision['reason']))
-            for col, team in enumerate('AB',2):
-                fight = decision[team.lower()]
+            write_row(review,row,(decision['name'],None,None,decision['reason'],
+                                  *('Omitted' if decision[f'{side}_omitted'] else 'Retained' for side in ('first','second'))))
+            for col, side in ((2, 'first'), (3, 'second')):
+                team, fight = decision[f'{side}_source'], decision[f'{side}_id']
                 cell = review.cell(row,col,f'Log {team} fight {fight}')
                 cell.hyperlink = f"{source[team]['url']}#fight={fight}"
                 paint(cell,font='1155CC')
-        readability(review,'B3',(2,),auto_filter=f'A2:D{review.max_row}')
+        readability(review,'B3',(2,),auto_filter=f'A2:F{review.max_row}')
