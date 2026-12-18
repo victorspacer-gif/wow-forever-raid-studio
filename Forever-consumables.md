@@ -56,6 +56,10 @@ Live WCL v1 event checks on three Hyjal Summit reports (gameVersion 7):
 
 `forever_uses.py` feeds both workbooks: completed casts, exact timestamp deduplication per player/effect, and allowlisted immediate self-effects as fallback (±1 second match). Boss-pull counts are distinct from whole-report RPB counts. CLA per-pull count averages use equal weight per participated pull, while aura prep stays duration-weighted. Use pale blue for recovery/utility potions, purple for offensive potions, green for separate rune/healthstone uses, teal for weapon effects; these are identity colors. Apply compliance thresholds only to measured core uptime.
 
+[Mighty Rage Potion (item 13442)](https://bindonforever.com/item/13442) uses [Mighty Rage (17528)](https://forever.warcraftdb.com/data/spell/17528) in Forever, as it does in [TBC](https://tbc.warcraftdb.com/data/item/13442). [17529](https://forever.warcraftdb.com/data/spell/17529) creates Vitreous Focuser; [17552](https://forever.warcraftdb.com/data/spell/17552) crafts the potion. Neither is a potion use.
+
+In WCL v1 (`fresh` host, gameVersion 7), `nbWtLVMfZ9FNyxDm` and `GxCpwQB94D8jnatZ` recorded 31 and 35 Mighty Rage casts, respectively, each paired with an initial self-buff and a rage gain. In [Vexillum's Time-Lost Battalion pull](https://forever.warcraftlogs.com/reports/GxCpwQB94D8jnatZ#fight=10&type=casts&ability=17528), actor 13's buff and rage gain appear at +218.348 s, and its cast at +218.349 s. Count these as one potion, using the instant self-buff as fallback when the cast is missing. Rage gains and buff removals do not add uses.
+
 ## Mana-potion tier evidence
 
 The **Mana potions** tab recognizes these instant effects. The numbers below are the base tooltip ranges, not a classifier. Waste and effects such as alchemy bonuses can make logged restores differ from the tooltip; even a restore in range does not prove a tier or item.

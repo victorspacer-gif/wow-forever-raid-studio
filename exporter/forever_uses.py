@@ -17,7 +17,7 @@ USE_GROUPS = {
 FALLBACK = (
     ('resources', {'resourcechange'}, RUNE),
     ('healing', {'heal'}, {4042, 17534} | HEALTHSTONE),
-    ('buffs', {'applybuff', 'refreshbuff'}, {11406, 17540, 1251932, 1251937, 1251940, 1252554}),
+    ('buffs', {'applybuff', 'refreshbuff'}, {11406, 17528, 17540, 1251932, 1251937, 1251940, 1252554}),
 )
 WEAPON_LABELS = {2625: 'Lesser Mana Oil', 2627: 'Wizard Oil'}
 

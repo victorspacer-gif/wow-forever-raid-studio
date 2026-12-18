@@ -78,6 +78,34 @@ class ForeverLayoutTests(unittest.TestCase):
                                           row_by_label(sheet, "Well Fed uptime on boss pulls"))}
         self.assertEqual({str(rule.sqref) for rule in sheet.conditional_formatting}, expected)
 
+    def test_mighty_rage_potion_cast_counts_in_consumables(self):
+        wb = workbook({17528: "Mighty Rage", 17529: "Vitreous Focuser", 17552: "Mighty Rage Potion"},
+                      casts=[event("cast", 17528, source=3, target=3),
+                             event("cast", 17529, source=3, target=3),
+                             event("cast", 17552, source=3, target=3)])
+        sheet = wb["General"]
+        potion = row_by_label(sheet, "Mighty Rage Potion (17528) uses")
+        self.assertIsNotNone(potion)
+        self.assertGreater(potion, row_by_label(sheet, "Consumables"))
+        self.assertEqual([cell.value for cell in sheet[potion][1:]], [1, 0, 0])
+        total = row_by_label(sheet, "Potion uses (catalogued effects)")
+        mana = row_by_label(sheet, "Mana potion uses (included above)")
+        self.assertEqual((sheet.cell(total, 2).value, sheet.cell(mana, 2).value), (1, 0))
+
+    def test_mighty_rage_potion_uses_self_buff_fallback_without_double_counting(self):
+        sheet = workbook(
+            {17528: "Mighty Rage"},
+            casts=[event("cast", 17528, stamp=1101, source=3, target=3)],
+            buffs=[event("applybuff", 17528, stamp=1100, source=3, target=3),
+                   event("applybuff", 17528, stamp=5500, source=3, target=3, fight=2),
+                   event("removebuff", 17528, stamp=8000, source=3, target=3, fight=2),
+                   event("applybuff", 17528, stamp=9000, source=3, target=2, fight=2)],
+            resources=[event("resourcechange", 17528, stamp=1100, source=3, target=3,
+                             resourceChangeType=1, resourceChange=66, waste=37)],
+        )["General"]
+        potion = row_by_label(sheet, "Mighty Rage Potion (17528) uses")
+        self.assertEqual([cell.value for cell in sheet[potion][1:]], [2, 0, 0])
+
     def test_absorbs_show_observed_shields_and_exclude_pws_from_subtotal(self):
         wb = workbook({10901: "Power Word: Shield", 7254: "Nature Protection", 17546: "Nature Protection",
                        1321919: "Anti-Magic Shell"},
