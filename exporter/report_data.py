@@ -26,6 +26,10 @@ def event_type(event):
     return str(event.get("type", "")).casefold()
 
 
+def is_feigned_death(event):
+    return event.get("feign") is True and event_type(event) == "death"
+
+
 def amount(event):
     return event.get("amount") or 0
 
@@ -154,7 +158,10 @@ class Report:
 
     def events(self, kind):
         for page in self.raw["streams"].get(kind, []):
-            yield from page["data"]
+            if kind in {"deaths", "enemy_deaths"}:
+                yield from (event for event in page["data"] if not is_feigned_death(event))
+            else:
+                yield from page["data"]
 
     def spell(self, id_, event=None):
         name = ((event or {}).get("ability") or {}).get("name")

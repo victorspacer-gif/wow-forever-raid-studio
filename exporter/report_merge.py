@@ -7,10 +7,13 @@ from itertools import accumulate, combinations
 from string import ascii_uppercase
 
 from game_profiles import FOREVER, TBC, resolve_profile
-from report_data import actor_id, event_type
+from report_data import ability_id, actor_id, event_type, is_feigned_death
 
 
 MAX_MERGE_REPORTS = 20
+COMBAT_EDGE_SKEW_MS = 100
+EDGE_EVENT_TYPES = frozenset({'death', 'damage', 'miss', 'heal', 'absorbed', 'extraattacks',
+                              'interrupt', 'cast', 'resourcechange'})
 
 
 def encounter(fight):
@@ -233,6 +236,104 @@ def _require_disjoint(meta, selected):
             j += 1
 
 
+def _same_player(left, right):
+    a, ar = left
+    b, br = right
+    return a == b and (not ar or not br or ar == br)
+
+
+def _matching_edge_event(first, second):
+    for signature in first.keys() & second.keys():
+        for a, a_players in first[signature]:
+            for b, b_players in second[signature]:
+                if abs(a - b) <= COMBAT_EDGE_SKEW_MS and all(
+                        _same_player(left, right) for left, right in zip(a_players, b_players) if left and right):
+                    return True
+    return False
+
+
+def _guard_overlapping_events(reports, selections):
+    """Don't add two event streams if their retained fights may cover the same combat."""
+    starts = [raw['metadata']['startTime'] for raw in reports]
+    windows = sorted((start + fight['startTime'], start + fight['endTime'], i, fight['id'])
+                     for i, (start, fights) in enumerate(zip(starts, selections)) for fight in fights)
+    intervals = defaultdict(list)
+    for pos, (_, end, i, fid) in enumerate(windows):
+        for other_pos in range(pos + 1, len(windows)):
+            other_start, other_end, j, other_fid = windows[other_pos]
+            if other_start > end + COMBAT_EDGE_SKEW_MS:
+                break
+            if i == j:
+                continue
+            first, second = sorted(((i, fid), (j, other_fid)))
+            pair = first, second
+            until = min(end, other_end)
+            for key in pair:
+                intervals[key].append((other_start, until, pair))
+    if not intervals:
+        return
+
+    roster = {}
+    observed = defaultdict(set)
+    edge_events = defaultdict(lambda: defaultdict(list))
+    for i, (raw, fights) in enumerate(zip(reports, selections)):
+        watched = [fight for fight in fights if (i, fight['id']) in intervals]
+        if not watched:
+            continue
+        actors = {a['id']: a for a in raw['metadata']['masterData'].get('actors') or [] if a and a.get('id')}
+
+        def identity(who):
+            actor = actors.get(who, {})
+            actor = actors.get(actor['petOwner'], {}) if actor.get('petOwner') else actor
+            if str(actor.get('type')).casefold() == 'player' and actor.get('name'):
+                return actor['name'].strip().casefold(), str(actor.get('server') or '').strip().casefold()
+            return None
+
+        for fight in watched:
+            roster[i, fight['id']] = {identity(who) for who in fight.get('friendlyPlayers') or ()}
+        for _, event, fid in _filtered_events(raw, watched):
+            key = i, fid
+            kind = event_type(event)
+            if kind in {'combatantinfo', 'begincast'} or is_feigned_death(event):
+                continue
+            stamp = starts[i] + event['timestamp']
+            players = tuple(identity(actor_id(event, side)) if event.get(side + 'IsFriendly') is not False else None
+                            for side in ('source', 'target'))
+            for left, right, pair in intervals[key]:
+                if left <= stamp <= right:
+                    observed[pair, key].update(p for p in players if p)
+                if (kind in EDGE_EVENT_TYPES
+                        and min(abs(stamp - left), abs(stamp - right)) <= COMBAT_EDGE_SKEW_MS):
+                    names = tuple(p[0] if p else None for p in players)
+                    if kind == 'death':
+                        signature = (kind, names[1]) if names[1] else None
+                        witnesses = (None, players[1])  # The killer can differ; the victim must match.
+                    else:
+                        signature = (kind, ability_id(event), names, event.get('amount'),
+                                     event.get('resourceChange'), event.get('extraAttacks')) if any(names) else None
+                        witnesses = players
+                    if signature:
+                        edge_events[pair, key][signature].append((stamp, witnesses))
+
+    for first, second in sorted({pair for pair, _ in observed.keys() | edge_events.keys()}):
+        pair = first, second
+        exact = (pair, first) in observed and (pair, second) in observed
+        left_base, right_base = roster[first], roster[second]
+        left = left_base | observed.get((pair, first), set())
+        right = right_base | observed.get((pair, second), set())
+        disjoint = (left_base and right_base and None not in left and None not in right
+                    and not any(_same_player(a, b) for a in left for b in right))
+        # Positive event evidence can contradict a missing player in the pull roster.
+        if (not exact or disjoint) and not _matching_edge_event(
+                edge_events.get((pair, first), {}), edge_events.get((pair, second), {})):
+            continue  # A near boundary by itself isn't evidence of duplicate combat.
+        (i, a), (j, b) = first, second
+        ac, bc = (reports[index]['metadata']['code'] for index in (i, j))
+        raise ValueError(f'Unresolved combat overlap: {ac} fight {a} and {bc} fight {b} contain events '
+                         'at overlapping times. To avoid double-counting, use one recording for that combat '
+                         'or choose non-overlapping logs.')
+
+
 def _split_night_duplicates(meta, selected, keys):
     """Each duplicate cluster contains at most one pull per source and only direct matches."""
     groups = defaultdict(list)
@@ -426,6 +527,7 @@ def merge_raid_nights(reports, raid_id=None):
 
 def _assemble_merge(pair, selections, keys, names, version, raid_id, *, same_team,
                     common_bosses_only=False, overlaps=(), warnings=()):
+    _guard_overlapping_events(pair, selections)
     left, right = pair[:2]
     actors, abilities, fights, streams, details = [], {}, [], defaultdict(list), defaultdict(list)
     sources, provenance, source_ends, aura_breaks = [], [], [], []

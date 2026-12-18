@@ -111,7 +111,8 @@ class ZoneExportTests(unittest.TestCase):
 
     def test_split_night_retains_different_bosses_and_deduplicates_matching_trash(self):
         b = fixture('BBBBBBBBBBBBBBBB', 'Alpha')
-        b['metadata']['fights'][0]['encounterID'] = 123
+        b['metadata']['fights'][0].update(encounterID=123, startTime=16000, endTime=19000)
+        b['streams']['damage_done'][0]['data'][0]['timestamp'] = 16300
         req = self.request(self.a, b)
         for path in service.generate(req, 2981, same_team=True):
             with self.subTest(workbook=path.name):
@@ -121,6 +122,152 @@ class ZoneExportTests(unittest.TestCase):
                 self.assertEqual([source[f'D{row}'].value for row in range(9, source.max_row + 1)],
                                  [77, None, 123])
                 self.assertEqual(book['Overlap decisions'].max_row, 3)
+
+    def test_shared_combat_with_different_fight_labels_cannot_enter_combined_totals(self):
+        b = fixture('B'*16, 'Alpha')
+        for raw in (self.a, b):
+            raw['streams']['deaths'] = [dict(data=[dict(type='death', timestamp=10400,
+                                                        targetID=1, fight=1)])]
+        for encounter in (0, 123):
+            b['metadata']['fights'][0].update(encounterID=encounter, name='Different recording label')
+            for same_team in (False, True):
+                with self.subTest(encounter=encounter, same_team=same_team):
+                    # Keep a real boss in both logs so the independent zone is selectable.
+                    b['metadata']['fights'] = b['metadata']['fights'][:3] + [dict(
+                        b['metadata']['fights'][0], id=4, encounterID=124, startTime=40000, endTime=45000)]
+                    req = self.request(self.a, b)
+                    with self.assertRaisesRegex(ValueError, r'overlap.*A{16}.*fight 1.*B{16}.*fight 1'):
+                        service.generate(req, 2981, same_team=same_team)
+                    self.assertFalse(req.output.exists())
+
+    def test_split_night_does_not_trust_disjoint_rosters_when_events_show_a_shared_player(self):
+        b = fixture('B'*16, 'Alpha')
+        b['metadata']['masterData']['actors'].append(dict(id=8, name='Substitute', type='Player', subType='Mage'))
+        b['metadata']['fights'][0].update(friendlyPlayers=[8], encounterID=123)
+        # Alpha's damage event names the actual participant even when a pull roster omits them.
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            service.generate(self.request(self.a, b), 2981, same_team=True)
+
+    def test_touching_fight_edges_with_events_from_both_logs_refuse_double_counting(self):
+        b = fixture('B'*16, 'Alpha', start=105000)
+        for raw, timestamp in ((self.a, 15000), (b, 10000)):
+            raw['metadata']['fights'] = raw['metadata']['fights'][:1]
+            raw['streams']['deaths'] = [dict(data=[dict(type='death', timestamp=timestamp,
+                                                        targetID=1, fight=1)])]
+        for zone in (None, 2981):
+            with self.subTest(zone=zone), self.assertRaisesRegex(ValueError, 'overlap'):
+                service.generate(self.request(self.a, b), zone, same_team=True)
+
+    def test_matching_death_slightly_skewed_across_a_shared_boundary_is_not_added(self):
+        b = fixture('B'*16, 'Alpha', start=105001)
+        for raw, timestamp in ((self.a, 15000), (b, 10000)):
+            raw['metadata']['fights'] = raw['metadata']['fights'][:1]
+            raw['streams']['deaths'] = [dict(data=[dict(type='death', timestamp=timestamp,
+                                                        targetID=1, fight=1)])]
+        for zone in (None, 2981):
+            with self.subTest(zone=zone), self.assertRaisesRegex(ValueError, 'overlap'):
+                merge_reports(self.a, b, zone, same_team=True)
+
+    def test_matching_boundary_events_override_incomplete_pull_rosters(self):
+        b = fixture('B'*16, 'Alpha', start=105001)
+        for id_, raw, timestamp in ((8, self.a, 15000), (9, b, 10000)):
+            raw['metadata']['fights'] = [raw['metadata']['fights'][i] for i in (0, 2)]
+            raw['metadata']['masterData']['actors'].append(dict(id=id_, name=f'Sub{id_}', type='Player', subType='Mage'))
+            raw['metadata']['fights'][0]['friendlyPlayers'] = [1, 8] if raw is self.a else [9]
+            raw['streams']['deaths'] = [dict(data=[dict(type='death', timestamp=timestamp, targetID=1, fight=1)])]
+            raw['streams']['damage_done'][0]['data'][0]['timestamp'] = timestamp
+        for zone in (None, 2981):
+            with self.subTest(zone=zone), self.assertRaisesRegex(ValueError, 'overlap'):
+                merge_reports(self.a, b, zone, same_team=True)
+
+    def test_matching_standalone_absorb_across_boundary_is_not_added(self):
+        b = fixture('B'*16, 'Alpha', start=105001)
+        for raw, timestamp in ((self.a, 15000), (b, 10000)):
+            raw['metadata']['fights'] = raw['metadata']['fights'][:1]
+            raw['streams']['extras'] = [dict(data=[dict(type='absorbed', timestamp=timestamp, sourceID=1,
+                                                       targetID=2, amount=500, abilityGameID=10901, fight=1)])]
+        for zone in (None, 2981):
+            with self.subTest(zone=zone), self.assertRaisesRegex(ValueError, 'overlap'):
+                merge_reports(self.a, b, zone, same_team=True)
+
+    def test_same_named_players_on_known_different_realms_are_not_boundary_witnesses(self):
+        b = fixture('B'*16, 'Alpha', start=105001)
+        for raw, timestamp, realm in ((self.a, 15000, 'East'), (b, 10000, 'West')):
+            raw['metadata']['masterData']['actors'][0]['server'] = realm
+            raw['streams']['deaths'] = [dict(data=[dict(type='death', timestamp=timestamp, targetID=1, fight=1)])]
+        result = merge_reports(self.a, b, 2981)
+        self.assertEqual(len(result['streams']['deaths'][0]['data']), 2)
+
+    def test_events_alone_do_not_prove_that_aliased_overlapping_rosters_are_disjoint(self):
+        b = fixture('B'*16, 'Alias')
+        for raw in (self.a, b):
+            raw['metadata']['fights'][0].update(friendlyPlayers=[])
+        b['metadata']['fights'][0]['encounterID'] = 123
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            merge_reports(self.a, b, 2981)
+
+    def test_shared_player_outside_overlap_does_not_block_independent_combat(self):
+        b = fixture('B'*16, 'Beta', start=103000)
+        b['metadata']['fights'][0]['encounterID'] = 123
+        for raw, stamp in ((self.a, 10030), (b, 13030)):
+            raw['metadata']['masterData']['actors'].append(dict(id=8, name='Visitor', type='Player', subType='Mage'))
+            events = raw['streams']['damage_done'][0]['data']
+            events.append(dict(events[0], timestamp=stamp, sourceID=8))
+        self.a['streams']['damage_done'][0]['data'][0]['timestamp'] = 13300
+        result = merge_reports(self.a, b, 2981)
+        self.assertEqual(len(result['merge']['fights']), 4)
+
+    def test_unfinished_cast_is_not_overlapping_completed_combat(self):
+        b = fixture('B'*16, 'Alpha', start=104900)
+        b['metadata']['fights'] = b['metadata']['fights'][:1]
+        self.a['metadata']['fights'] = self.a['metadata']['fights'][:1]
+        self.a['streams']['damage_done'][0]['data'][0]['timestamp'] = 14950
+        b['streams']['casts'] = [dict(data=[dict(type='begincast', timestamp=10030,
+                                                sourceID=1, fight=1, abilityGameID=10)])]
+        result = merge_reports(self.a, b, 2981, same_team=True)
+        self.assertEqual(len(result['merge']['fights']), 2)
+
+    def test_confirmed_duplicate_does_not_multiply_saved_workbook_totals(self):
+        a, b, c = (fixture(letter*16, 'Alpha') for letter in 'ABC')
+        c['metadata']['startTime'] += 60000
+        for index, raw in enumerate((a, b, c)):
+            player = index + 10
+            raw['metadata']['masterData']['actors'][0]['id'] = player
+            raw['metadata']['fights'][0]['friendlyPlayers'] = [player, 2]
+            raw['metadata']['fights'][2]['friendlyPlayers'] = [player, 2]
+            for event in raw['streams']['damage_done'][0]['data']:
+                if event['sourceID'] == 1:
+                    event['sourceID'] = player
+            for stream, kind, extra in (
+                ('deaths', 'death', dict(targetID=player)),
+                ('damage_taken', 'damage', dict(targetID=player, amount=27)),
+                ('healing', 'heal', dict(targetID=player, amount=45, overheal=5)),
+                ('interrupts', 'interrupt', {}),
+            ):
+                event = dict(timestamp=10400, type=kind, fight=1, sourceID=player, abilityGameID=10) | extra
+                raw['streams'][stream] = [dict(data=[event])]
+            death = raw['streams']['deaths'][0]['data']
+            death.append(dict(death[0], timestamp=30400, fight=3))
+            if raw is c:
+                death.append(dict(death[0], timestamp=13300))  # A genuine second death in one pull.
+            self.cache(raw)
+        req = service.make_request('A'*16, 'B'*16, '', True, False, self.root, self.root / 'out',
+                                   additional_reports=('C'*16,))
+        for path in service.generate(req, 2981, same_team=True):
+            book = load_workbook(path)
+            self.addCleanup(book.close)
+            self.assertEqual(book['Overlap decisions'].max_row, 4)
+            if 'General' in book:
+                sheet = next(s for s in book if s['A2'].value == 'Deaths on boss pulls' and
+                             'Alpha' in {cell.value for cell in s[1]})
+                col = next(cell.column for cell in sheet[1] if cell.value == 'Alpha')
+                values = {sheet.cell(row, 1).value: sheet.cell(row, col).value for row in range(2, 13)}
+                self.assertEqual({label: values[label] for label in (
+                    'Deaths on boss pulls', 'Deaths on trash', 'Damage done', 'Effective healing',
+                    'Overhealing', 'Damage taken', 'Interrupts')}, {
+                    'Deaths on boss pulls': 3, 'Deaths on trash': 2, 'Damage done': 200,
+                    'Effective healing': 90, 'Overhealing': 10, 'Damage taken': 54, 'Interrupts': 2,
+                })
 
     def test_split_night_keeps_full_pull_instead_of_partial_on_either_side(self):
         b = fixture('BBBBBBBBBBBBBBBB', 'Alpha')
@@ -301,7 +448,9 @@ class ZoneExportTests(unittest.TestCase):
         b = fixture('B'*16, 'Beta')
         for raw in (a,b):
             raw['metadata']['masterData']['actors'].append(dict(id=8, name='Shared', type='Player', subType='Mage'))
-            raw['metadata']['fights'][2]['friendlyPlayers'].append(8)
+            raw['metadata']['fights'].append(dict(raw['metadata']['fights'][2], id=5,
+                startTime=40000 if raw is a else 50000, endTime=45000 if raw is a else 55000,
+                friendlyPlayers=[8]))
         for path in service.generate(self.request(a,b), 2981, same_team=True):
             book = load_workbook(path)
             self.addCleanup(book.close)

@@ -15,7 +15,7 @@ from merge_workbook import add_merge_sheets
 from rpb_builder import build_rpb
 from tbc_data import GEM_QUALITY, ROLES
 from wcl_client import WCLClient, WCLError, ReportRef, read_cache, write_cache
-from wcl_v1 import LegacyWCLClient
+from wcl_v1 import LegacyWCLClient, legacy_death_cache_warning
 
 
 ROOT = Path(__file__).resolve().parent
@@ -62,7 +62,10 @@ def obtain(ref, options):
     path = options.cache_dir / f"{ref.code}.json"
     if path.is_file() and not options.refresh:
         logging.info("Using %s", path)
-        return read_cache(path, ref)
+        data = read_cache(path, ref)
+        if warning := legacy_death_cache_warning(data, '--refresh'):
+            logging.warning('%s: %s', ref.code, warning)
+        return data
     if options.offline:
         raise WCLError(f"No cached report at {path}. Fetch the report once before using --offline.")
     logging.info("Downloading %s from Warcraft Logs", ref.code)

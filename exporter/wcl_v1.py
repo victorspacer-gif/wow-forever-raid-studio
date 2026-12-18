@@ -7,7 +7,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from report_data import ability_id, actor_id
+from report_data import ability_id, actor_id, is_feigned_death
 from tbc_data import CLASSES
 from wcl_client import CACHE_VERSION, EVENT_STREAMS, FETCH_ALIASES, HOSTS, TBC_HOSTS, ReportMissing, WCLError
 
@@ -19,6 +19,12 @@ EVENT_FIELDS = {
     "reflected", "isCritical", "isCrushingBlow", "resourceChange", "gear", "auras", "specID", "extraAbility", "tick",
 }
 MANA_EVENT_FIELDS = {"resourceActor", "classResources", "resourceChangeType", "waste"}
+
+
+def legacy_death_cache_warning(raw, refresh_option):
+    if raw.get('source_api') == 'Warcraft Logs v1' and raw.get('feign_deaths_filtered') is not True:
+        return f'This older v1 cache may count Feign Death as a death. Use {refresh_option} before relying on death totals.'
+    return None
 
 
 class LegacyWCLClient:
@@ -98,6 +104,7 @@ class LegacyWCLClient:
             start = cursor
         metadata["masterData"]["abilities"] = list(abilities.values())
         return {"version": CACHE_VERSION, "host": provenance, "source_api": "Warcraft Logs v1",
+                "feign_deaths_filtered": True,
                 "metadata": metadata, "summary": summary,
                 "streams": {name: [{"data": rows, "nextPageTimestamp": None}] for name, rows in streams.items()}}
 
@@ -155,6 +162,8 @@ def add_event(event, friendly, abilities, streams):
     elif kind in {"absorbed", "extraattacks"}:
         kinds.append("extras")
     elif kind == "death":
+        if is_feigned_death(event):
+            return  # The unfiltered v1 feed includes these; the Deaths view does not.
         kinds.append("deaths" if target_friendly else "enemy_deaths")
     elif kind == "resourcechange" and (target_friendly or source_friendly):
         kinds.append("resources")

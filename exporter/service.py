@@ -6,7 +6,7 @@ from main import export, load_config
 from report_data import Report
 from report_merge import MAX_MERGE_REPORTS, merge_raid_nights, merge_reports, report_zones, scope_report, shared_raid_zones, shared_raids
 from wcl_client import FETCH_ALIASES, ReportRef, WCLError, read_cache, write_cache
-from wcl_v1 import LegacyWCLClient, normalize_index
+from wcl_v1 import LegacyWCLClient, legacy_death_cache_warning, normalize_index
 
 
 @dataclass(frozen=True)
@@ -81,6 +81,8 @@ def _peek(req,ref,progress):
 def _load(req,ref,progress):
     if data:=_cached(req,ref):
         progress(f'{ref.code}: loaded saved report cache.')
+        if warning := legacy_death_cache_warning(data, 'Force refresh'):
+            progress(f'{ref.code}: {warning}')
         return data
     _require_online(req,ref)
     progress(f'{ref.code}: downloading report events. Large logs can take several minutes.')
