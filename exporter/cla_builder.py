@@ -411,15 +411,20 @@ def prepare_consumables_forever(sheet, report):
                       "See Mana potions for tier evidence; potion counts are not graded.")
     jump(sheet, "E3", f"B{header}", "Per-fight consumable detail ↓")
     jump(sheet, f"E{header - 1}", "B5", "Back to summary ↑")
-    widths = {1: 2.5, 2: 22, 3: 28, 4: 12, 5: 12, 6: 12, 7: 14, 8: 12, 9: 12,
-              10: 20, 11: 20, 12: 18, 13: 15, 14: 25, 15: 25, 16: 16, 17: 19, 18: 40}
+    summary_end = potion_col + len(USE_GROUPS)
+    detail_end = summary_end + 3
+    summary_letter, detail_letter = map(get_column_letter, (summary_end, detail_end))
+    summary_center, detail_center = map(get_column_letter, (summary_end - 1, detail_end - 1))
+    widths = {1: 2.5, 2: 22, 3: 28, **dict.fromkeys(range(4, potion_col - 1), 13),
+              **dict.fromkeys(range(potion_col - 1, detail_end), 20), detail_end: 40}
+    widths[summary_end] = 28
     centered = ("G1:G1",)
     if report.players:
-        centered += (f"D6:N{last}",)
+        centered += (f"D6:{summary_center}{last}",)
     if detail:
-        centered += (f"D{header + 1}:Q{sheet.max_row}",)
-    cla_layout(sheet, widths, "C6", headers=("B5:O5", f"B{header}:R{header}"),
-               center=centered, right=("B1:B3", "F1:F3"), merges=("G1:H1", "E2:I2", "J3:O3"))
+        centered += (f"D{header + 1}:{detail_center}{sheet.max_row}",)
+    cla_layout(sheet, widths, "C6", headers=(f"B5:{summary_letter}5", f"B{header}:{detail_letter}{header}"),
+               center=centered, right=("B1:B3", "F1:F3"), merges=("G1:H1", "E2:I2", f"J3:{summary_letter}3"))
     # Header and value fills encode TYPE, not quality. Grade only the measured
     # Flask/Elixir/Well Fed categories; unknown coverage stays gray, not red.
     for summary_col, category in enumerate(columns, 4):
@@ -445,7 +450,8 @@ def prepare_consumables_forever(sheet, report):
             paint(cell, PREP_COLORS[category] if cell.value is not None else UNAVAILABLE_FILL)
         paint(sheet.cell(row, potion_col + 1), PREP_COLORS["Potion"])
     use_colors = (PREP_COLORS["Potion"], PREP_COLORS["Potion"], PREP_COLORS["Healthstone"],
-                  PREP_COLORS["Rune"], PREP_COLORS["Weapon enhancement"], PREP_COLORS["Weapon enhancement"])
+                  PREP_COLORS["Rune"], PREP_COLORS["Weapon enhancement"], PREP_COLORS["Recovery"],
+                  PREP_COLORS["Anti-venom"], PREP_COLORS["Weapon enhancement"])
     for row in (5, *range(6, last + 1)):
         for col, color in enumerate(use_colors, potion_col):
             cell = sheet.cell(row, col)

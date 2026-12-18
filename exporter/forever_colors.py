@@ -6,12 +6,13 @@ Only the measured core-prep percentage gets a conditional compliance grade.
 """
 
 from tbc_colors import ABILITY_COLORS, CLASS_COLORS
-from forever_data import NAMES as CONSUMABLE_NAMES, POTION, HEALTHSTONE, RUNE, OIL, PREP
+from forever_data import ANTI_VENOM, NAMES as CONSUMABLE_NAMES, POTION, HEALTHSTONE, RECOVERY, RUNE, OIL, PREP
 
 PREP_COLORS = {
     "Core": "CCCCCC", "Flask": "D9D2E9", "Elixir": "D9EAD3",
     "Juju": "93C47D", "Well Fed": "F6B26B", "Alcohol": "FCE5CD",
-    "Chili": "F9CB9C", "Potion": "CFE2F3", "Healthstone": "93C47D",
+    "Chili": "F9CB9C", "Blasted Lands": "D0E0E3", "Potion": "CFE2F3", "Healthstone": "93C47D",
+    "Recovery": "B6D7A8", "Anti-venom": "FFF2CC",
     "Rune": "93C47D", "Weapon enhancement": "A2C4C9",
 }
 OFFENSIVE_POTION = "D5A6BD"  # Legacy offensive potion family.
@@ -41,7 +42,7 @@ EVENT_COLORS = {
 def potion_color(name):
     """Offensive potion type is purple; recovery/utility is pale blue."""
     return OFFENSIVE_POTION if any(word in name.casefold() for word in (
-        "frenzy", "spellblast", "dragonfire", "demon slay")) else PREP_COLORS["Potion"]
+        "frenzy", "spellblast", "dragonfire", "demon slay", "elemental purging")) else PREP_COLORS["Potion"]
 
 
 def cast_color(class_name, observed_name, spell_ids=()):
@@ -52,6 +53,10 @@ def cast_color(class_name, observed_name, spell_ids=()):
             families.add(PREP_COLORS["Healthstone"])
         elif spell in RUNE:
             families.add(PREP_COLORS["Rune"])
+        elif spell in RECOVERY:
+            families.add(PREP_COLORS["Recovery"])
+        elif spell in ANTI_VENOM:
+            families.add(PREP_COLORS["Anti-venom"])
         elif spell in POTION:
             families.add(potion_color(CONSUMABLE_NAMES[spell]))
         elif spell in OIL:

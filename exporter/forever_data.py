@@ -2,7 +2,8 @@
 
 Forever does not use the TBC battle/guardian elixir split. Consumables stack by
 category instead: one flask, one elixir per stat, one Well Fed food, one alcohol,
-plus unlimited potions on a shared cooldown. The IDs below were observed in real
+and a separate Blasted Lands buff. Potions are tracked by observed uses, not a
+blanket cooldown assumption. The IDs below were observed in real
 Forever raid logs and cross-checked against the Wowhead Forever guide (1.60.1).
 See data/forever_catalog.json for the provenance note.
 """
@@ -15,14 +16,17 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 CATALOG = json.loads((DATA_DIR / "forever_catalog.json").read_text(encoding="utf-8"))
 
 # Sheet order matters: the summary and detail blocks index these positionally.
-PREP_COLUMNS = ("Flask", "Elixir", "Juju", "Well Fed", "Alcohol", "Chili")
+PREP_COLUMNS = ("Flask", "Elixir", "Juju", "Well Fed", "Alcohol", "Chili", "Blasted Lands")
 PREP = {name: {int(key) for key in CATALOG[name]} for name in PREP_COLUMNS}
 POTION = {int(key) for key in CATALOG["Potion"]}
 HEALTHSTONE = {int(key) for key in CATALOG["Healthstone"]}
 RUNE = {int(key) for key in CATALOG["Rune"]}
 OIL = {int(key) for key in CATALOG["Oil"]}
+RECOVERY = {int(key) for key in CATALOG["Recovery"]}
+ANTI_VENOM = {int(key) for key in CATALOG["Anti-venom"]}
 WELL_FED_RIDER = {int(key) for key in CATALOG["Well Fed XP Boost"]}
-NAMES = {int(key): label for name in PREP_COLUMNS + ("Potion", "Healthstone", "Rune", "Oil", "Well Fed XP Boost")
+NAMES = {int(key): label for name in PREP_COLUMNS + ("Potion", "Healthstone", "Rune", "Oil", "Recovery",
+                                                    "Anti-venom", "Well Fed XP Boost")
          for key, label in CATALOG[name].items()}
 
 # The categories a raider is expected to cover every pull. Alcohol and Juju are

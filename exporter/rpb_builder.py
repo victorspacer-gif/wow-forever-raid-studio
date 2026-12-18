@@ -12,6 +12,7 @@ from excel_style import PERCENT, color_rule, numeric_bands, paint, put, readabil
 from game_profiles import TBC, drops_row, is_forever, is_tbc
 from forever_colors import CORE_GRADE_TEXT, CORE_THRESHOLDS, EVENT_COLORS, PREP_COLORS, ROLE_COLORS, cast_color, potion_color
 from forever_data import CORE_COLUMNS as FOREVER_CORE, HEALTHSTONE as FOREVER_STONES, NAMES as FOREVER_NAMES, OIL as FOREVER_OILS, POTION as FOREVER_POTIONS, PREP as FOREVER_PREP, RUNE as FOREVER_RUNES, prep_uptime
+from forever_data import ANTI_VENOM as FOREVER_ANTI_VENOM, RECOVERY as FOREVER_RECOVERY
 from forever_uses import USE_GROUPS, usage_counts
 from mana_workbook import add_mana_sheets
 from report_data import ability_id, actor_id, amount, event_type, merged_duration, union_windows
@@ -372,14 +373,18 @@ def general_forever(sheet, report, metrics):
         ("Rune uses (observed)", "Runes", PREP_COLORS["Rune"]),
         ("Mana potion uses (included above)", "Mana potions", PREP_COLORS["Potion"]),
         ("Oil applications (observed casts)", "Oil applications", PREP_COLORS["Weapon enhancement"]),
+        ("Other recovery uses (observed)", "Other recovery", PREP_COLORS["Recovery"]),
+        ("Anti-venom uses (observed casts)", "Anti-venom", PREP_COLORS["Anti-venom"]),
     )
     for row, (label, _, _) in enumerate(groups, event_start + 1):
         put(sheet, row, 1, label)
     spell_start = event_start + len(groups) + 2
-    potion_ids = sorted(FOREVER_POTIONS | FOREVER_STONES | FOREVER_RUNES | FOREVER_OILS,
-                        key=lambda spell: (spell not in FOREVER_POTIONS, spell not in FOREVER_STONES,
-                                           spell not in FOREVER_RUNES, FOREVER_NAMES[spell], spell))
-    for row, spell in enumerate(potion_ids, spell_start):
+    item_ids = sorted(set().union(*USE_GROUPS.values()),
+                      key=lambda spell: (spell not in FOREVER_POTIONS, spell not in FOREVER_STONES,
+                                         spell not in FOREVER_RUNES, spell not in FOREVER_OILS,
+                                         spell not in FOREVER_RECOVERY,
+                                         FOREVER_NAMES[spell], spell))
+    for row, spell in enumerate(item_ids, spell_start):
         put(sheet, row, 1, f"{FOREVER_NAMES[spell]} ({spell}) uses")
 
     for col, who in enumerate(report.players, 2):
@@ -402,7 +407,7 @@ def general_forever(sheet, report, metrics):
         for row, (_, group, _) in enumerate(groups, event_start + 1):
             put(sheet, row, col, sum(use_totals[who, spell] for spell in USE_GROUPS[group]))
 
-        for row, spell in enumerate(potion_ids, spell_start):
+        for row, spell in enumerate(item_ids, spell_start):
             put(sheet, row, col, use_totals[who, spell])
     for row, category in enumerate(categories, 5):
         for col in range(1, sheet.max_column + 1):
@@ -421,9 +426,11 @@ def general_forever(sheet, report, metrics):
     for row, (_, _, color) in enumerate(groups, event_start + 1):
         for col in range(1, sheet.max_column + 1):
             paint(sheet.cell(row, col), color)
-    for row, spell in enumerate(potion_ids, spell_start):
+    for row, spell in enumerate(item_ids, spell_start):
         color = (PREP_COLORS["Healthstone"] if spell in FOREVER_STONES else
                  PREP_COLORS["Rune"] if spell in FOREVER_RUNES else
+                 PREP_COLORS["Recovery"] if spell in FOREVER_RECOVERY else
+                 PREP_COLORS["Anti-venom"] if spell in FOREVER_ANTI_VENOM else
                  PREP_COLORS["Weapon enhancement"] if spell in FOREVER_OILS else potion_color(FOREVER_NAMES[spell]))
         for col in range(1, sheet.max_column + 1):
             paint(sheet.cell(row, col), color)

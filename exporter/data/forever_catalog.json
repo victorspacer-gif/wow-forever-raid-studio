@@ -8,11 +8,11 @@
   },
   "Elixir": {
     "3223": "Troll's Blood Elixir",
-    "10667": "Rage of Ages",
     "11334": "Elixir of Greater Agility",
     "11405": "Elixir of Greater Strength",
     "11474": "Elixir of Shadow Power",
     "11348": "Elixir of Greater Defense",
+    "3593": "Elixir of Lesser Fortitude",
     "17038": "Winterfall Firewater",
     "17538": "Elixir of the Mongoose",
     "17539": "Greater Arcane Elixir",
@@ -59,19 +59,36 @@
   "Chili": {
     "15851": "Dragonbreath Chili"
   },
+  "Blasted Lands": {
+    "10667": "Rage of Ages (R.O.I.D.S.)",
+    "10668": "Spirit of Boar (Lung Juice Cocktail)",
+    "10669": "Strike of the Scorpok (Ground Scorpok Assay)",
+    "10692": "Infallible Mind (Cerebral Cortex Compound)",
+    "10693": "Spiritual Domination (Gizzard Gum)"
+  },
   "Potion": {
+    "2379": "Swiftness Potion",
+    "3169": "Limited Invulnerability Potion",
     "4042": "Healing Potion",
     "17528": "Mighty Rage Potion",
     "17534": "Major Healing Potion effect",
     "17540": "Greater Stoneshield Potion",
+    "17543": "Greater Fire Protection Potion",
+    "17544": "Greater Frost Protection Potion",
+    "17546": "Greater Nature Protection Potion",
+    "17548": "Greater Shadow Protection Potion",
+    "17549": "Greater Arcane Protection Potion",
     "11406": "Potion of Demon Slaying",
     "17531": "Restore Mana (Major Mana Potion / Diet McWeaksauce)",
     "17530": "Restore Mana (Superior/Combat Mana Potion)",
     "11903": "Restore Mana (Greater Mana Potion)",
+    "22729": "Major Rejuvenation Potion",
+    "1231578": "Major Discolored Healing Potion",
     "1251932": "Major Spellblasting Potion",
     "1251937": "Greater Frenzy Potion",
     "1251940": "Major Frenzy Potion",
-    "1252554": "Dragonfire Potion"
+    "1252554": "Dragonfire Potion",
+    "1252558": "Potion of Elemental Purging"
   },
   "Healthstone": {
     "11732": "Major Healthstone"
@@ -79,6 +96,17 @@
   "Rune": {
     "16666": "Demonic Rune",
     "27869": "Dark Rune"
+  },
+  "Recovery": {
+    "9512": "Thistle Tea",
+    "10057": "Mana Citrine",
+    "10058": "Mana Ruby",
+    "15700": "Whipper Root Tuber",
+    "15701": "Night Dragon's Breath"
+  },
+  "Anti-venom": {
+    "23786": "Powerful Anti-Venom",
+    "1259326": "Potent Anti-Venom"
   },
   "Oil": {
     "25120": "Lesser Mana Oil",

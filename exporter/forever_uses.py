@@ -2,22 +2,25 @@
 from bisect import bisect_left, insort
 from collections import Counter, defaultdict
 
-from forever_data import HEALTHSTONE, OIL, POTION, RUNE
+from forever_data import ANTI_VENOM, HEALTHSTONE, OIL, POTION, RECOVERY, RUNE
 from game_profiles import FOREVER
-from mana_data import MATCH_MS, POTION_TIERS, is_mana_gain, potion_uses
+from mana_data import MATCH_MS, POTION_TIERS, potion_uses
 from report_data import ability_id, actor_id, event_type, gear_slots
 
 MANA_POTION = frozenset(POTION_TIERS[FOREVER])
 USE_GROUPS = {
     'Potions': POTION, 'Mana potions': MANA_POTION, 'Healthstones': HEALTHSTONE,
-    'Runes': RUNE, 'Oil applications': OIL,
+    'Runes': RUNE, 'Oil applications': OIL, 'Other recovery': RECOVERY,
+    'Anti-venom': ANTI_VENOM,
 }
+RESOURCE_TYPES = dict.fromkeys(RUNE | {10057, 10058, 15701, 22729}, 0) | {9512: 3}
 # Fallback evidence only for verified *instant* effects. Never count periodic
 # resource ticks, buff removals or pre-pull aura snapshots as item uses.
 FALLBACK = (
-    ('resources', {'resourcechange'}, RUNE),
-    ('healing', {'heal'}, {4042, 17534} | HEALTHSTONE),
+    ('resources', {'resourcechange'}, RESOURCE_TYPES.keys()),
+    ('healing', {'heal'}, {4042, 17534, 15700, 15701, 22729, 1231578} | HEALTHSTONE),
     ('buffs', {'applybuff', 'refreshbuff'}, {11406, 17528, 17540, 1251932, 1251937, 1251940, 1252554}),
+    ('buffs', {'applybuff'}, {2379, 3169, 17543, 17544, 17546, 17548, 17549, 1252558}),
 )
 WEAPON_LABELS = {2625: 'Lesser Mana Oil', 2627: 'Wizard Oil'}
 
@@ -26,7 +29,7 @@ def usage_counts(report):
     """Return report and encounter counts keyed by actor ID and use spell ID."""
     cast = defaultdict(dict)
     effects = defaultdict(dict)
-    tracked = (POTION - MANA_POTION) | HEALTHSTONE | RUNE | OIL
+    tracked = set().union(*USE_GROUPS.values()) - MANA_POTION
     for e in report.events('casts'):
         who, spell = actor_id(e, 'source'), ability_id(e)
         if event_type(e) == 'cast' and who in report.player_set and spell in tracked:
@@ -36,7 +39,8 @@ def usage_counts(report):
             who, spell = actor_id(e, 'source'), ability_id(e)
             if (event_type(e) in kinds and spell in ids and who in report.player_set
                     and who == actor_id(e, 'target') and not e.get('tick')
-                    and (stream != 'resources' or is_mana_gain(e) or 'resourceChangeType' not in e)):
+                    and (stream != 'resources'
+                         or e.get('resourceChangeType', RESOURCE_TYPES[spell]) == RESOURCE_TYPES[spell])):
                 effects[who, spell].setdefault(e['timestamp'], e)
     total, boss = Counter(), Counter()
     for use in potion_uses(report):
